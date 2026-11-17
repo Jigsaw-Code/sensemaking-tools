@@ -18,3 +18,46 @@ repos:
         language: python
         types: [python]
         pass_filenames: false
+      - id: check-public-npm-registry
+        name: Check Public NPM Registry URLs
+        entry: |
+          python3 -c '
+          import json, sys
+          ALLOWED_PREFIX = "https://registry.npmjs.org/"
+          def check_lockfile(data):
+              errors = []
+              pkgs = data.get("packages")
+              if isinstance(pkgs, dict):
+                  for path, info in pkgs.items():
+                      if isinstance(info, dict) and not info.get("link"):
+                          resolved = info.get("resolved")
+                          if isinstance(resolved, str) and not resolved.startswith(ALLOWED_PREFIX):
+                              label = path or "<root>"
+                              errors.append(f"  packages/{label}: {resolved}")
+              def check_v1_deps(deps, prefix="dependencies"):
+                  if not isinstance(deps, dict):
+                      return
+                  for name, info in deps.items():
+                      if isinstance(info, dict):
+                          resolved = info.get("resolved")
+                          if isinstance(resolved, str) and not resolved.startswith(ALLOWED_PREFIX):
+                              errors.append(f"  {prefix}/{name}: {resolved}")
+                          check_v1_deps(info.get("dependencies"), f"{prefix}/{name}/dependencies")
+              check_v1_deps(data.get("dependencies"))
+              return errors
+          failed = False
+          for filepath in sys.argv[1:]:
+              with open(filepath, "r", encoding="utf-8") as f:
+                  bad = check_lockfile(json.load(f))
+              if bad:
+                  failed = True
+                  print(f"\n[ERROR] Non-public npm registry URL(s) found in {filepath}:")
+                  for line in bad:
+                      print(line)
+                  print(f"All \"resolved\" URLs must start with {ALLOWED_PREFIX}\n")
+          if failed:
+              sys.exit(1)
+          '
+        language: system
+        files: ^src/(?:.*/)?package-lock\.json$
+        stages: [pre-commit]
