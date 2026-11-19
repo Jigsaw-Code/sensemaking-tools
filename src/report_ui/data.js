@@ -12,6 +12,14 @@ import path from "path";
 import { fileURLToPath } from "url";
 import Papa from "papaparse";
 
+import {
+  inferLocaleDirection,
+  maybeProcessMultilingualData,
+  readJsonFile,
+  resolveLanguagesConfig,
+  resolveTranslationsPath,
+  validateMultilingualInputs,
+} from "./multilingual.js";
 import { resolveDemographicColors } from "./palette.js";
 
 const demographics_prefix = "demo:";
@@ -166,6 +174,8 @@ export function resolveBuildOptions(argv = process.argv, cwd = process.cwd()) {
       );
     }
   }
+  const opinionsExplicit = Boolean(opinionsFlag || bridgingFlag);
+  const summaryExplicit = flags.has("summary");
   const opinionsPath = path.resolve(
     cwd,
     opinionsFlag || bridgingFlag || path.join(inputDir, "opinions.csv"),
@@ -211,26 +221,42 @@ export function resolveBuildOptions(argv = process.argv, cwd = process.cwd()) {
 
   const hasExplicitInputPaths = Boolean(
     flags.has("inputDir") ||
-      opinionsFlag ||
-      bridgingFlag ||
-      flags.has("summary") ||
+      opinionsExplicit ||
+      summaryExplicit ||
       propositionsExplicit ||
       configExplicit,
   );
   const hasExplicitOutputPaths = hasOutput || hasOutputDir;
 
+  if (isBuildCommand && configExplicit && !fs.existsSync(configPath)) {
+    throw new Error(`Config JSON not found: ${configPath}`);
+  }
+
+  let languages = null;
+  if (
+    !opinionsExplicit &&
+    !summaryExplicit &&
+    configPath &&
+    fs.existsSync(configPath)
+  ) {
+    const parsedConfig = readJsonFile(configPath);
+    languages = resolveLanguagesConfig(parsedConfig, inputDir);
+  }
+  const isMultilingual = Boolean(languages && languages.length > 0);
+
   if (isBuildCommand) {
-    if (!fs.existsSync(opinionsPath)) {
-      throw new Error(`Opinions CSV not found: ${opinionsPath}`);
-    }
-    if (!fs.existsSync(summaryPath)) {
-      throw new Error(`Summary JSON not found: ${summaryPath}`);
+    if (isMultilingual) {
+      validateMultilingualInputs(languages);
+    } else {
+      if (!fs.existsSync(opinionsPath)) {
+        throw new Error(`Opinions CSV not found: ${opinionsPath}`);
+      }
+      if (!fs.existsSync(summaryPath)) {
+        throw new Error(`Summary JSON not found: ${summaryPath}`);
+      }
     }
     if (propositionsExplicit && !fs.existsSync(propositionsPath)) {
       throw new Error(`Propositions CSV not found: ${propositionsPath}`);
-    }
-    if (configExplicit && !fs.existsSync(configPath)) {
-      throw new Error(`Config JSON not found: ${configPath}`);
     }
   }
 
@@ -248,6 +274,8 @@ export function resolveBuildOptions(argv = process.argv, cwd = process.cwd()) {
     configExplicit,
     hasExplicitInputPaths,
     hasExplicitOutputPaths,
+    isMultilingual,
+    languages,
   };
 }
 
@@ -283,7 +311,10 @@ function deepMerge(target, source) {
  * @param {Object[]} [params.propositionsRaw]
  * @param {string} params.summaryPath
  * @param {string|null} [params.configPath]
+ * @param {Object|null} [params.configOverride] - Optional parsed config override.
  * @param {string} params.inputDir - Dir for translations / relative logo paths.
+ * @param {string|null} [params.fallbackInputDir] - Optional parent input dir for shared translation files.
+ * @param {string|null} [params.defaultLocale] - Fallback BCP 47 locale when unset in translations.json.
  * @param {string} params.packageRoot - Package root (for default-translations).
  * @param {string} params.workDir - Directory to write quotes + data JSON files.
  * @returns {{ dataStatic: Object, dataInline: Object, quotes: Object[] }}
@@ -293,7 +324,10 @@ export function processReportData({
   propositionsRaw = [],
   summaryPath,
   configPath = null,
+  configOverride = null,
   inputDir,
+  fallbackInputDir = null,
+  defaultLocale = null,
   packageRoot,
   workDir,
 }) {
@@ -309,38 +343,35 @@ export function processReportData({
     );
   }
 
-  const config = configPath
-    ? JSON.parse(fs.readFileSync(configPath, "utf-8"))
-    : {};
+  const config =
+    configOverride ??
+    (configPath && fs.existsSync(configPath) ? readJsonFile(configPath) : {});
 
-  const summary = JSON.parse(fs.readFileSync(summaryPath, "utf-8"));
+  const summary = readJsonFile(summaryPath);
 
-  const defaultI18n = JSON.parse(
-    fs.readFileSync(
-      path.join(packageRoot, "src", "default-translations.json"),
-      "utf-8",
-    ),
+  const defaultI18n = readJsonFile(
+    path.join(packageRoot, "src", "default-translations.json"),
   );
 
-  const userI18nPath = (() => {
-    if (config.translations) {
-      const direct = path.join(inputDir, config.translations);
-      if (fs.existsSync(direct)) return direct;
-      const withJson = path.join(inputDir, `${config.translations}.json`);
-      if (fs.existsSync(withJson)) return withJson;
-    }
-    const defaultPath = path.join(inputDir, "translations.json");
-    if (fs.existsSync(defaultPath)) return defaultPath;
-    return null;
-  })();
+  const userI18nPath = resolveTranslationsPath(
+    config.translations,
+    inputDir,
+    fallbackInputDir,
+  );
 
-  const userI18n = userI18nPath
-    ? JSON.parse(fs.readFileSync(userI18nPath, "utf-8"))
-    : {};
+  const userI18n = userI18nPath ? readJsonFile(userI18nPath) : {};
 
   const i18n = deepMerge(defaultI18n, userI18n);
-  i18n.locale = i18n.locale || "en";
-  i18n.direction = i18n.direction || "ltr";
+  i18n.locale = userI18n.locale || defaultLocale || defaultI18n.locale || "en";
+  const explicitDirection =
+    config.direction === "rtl" || config.direction === "ltr"
+      ? config.direction
+      : userI18n.direction === "rtl" || userI18n.direction === "ltr"
+        ? userI18n.direction
+        : null;
+  i18n.direction =
+    explicitDirection ||
+    inferLocaleDirection(i18n.locale, defaultI18n.direction || "ltr");
   const otherCategory = i18n.chart?.otherCategory || "Other";
   const isOtherLabel = (label) =>
     typeof label === "string" &&
@@ -960,21 +991,30 @@ const isMain =
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isMain) {
-  // Legacy entry used by `node data.js` / build.js tasks.data — same paths as before.
-  const opinionsRaw = JSON.parse(
-    fs.readFileSync("./temp/opinions.json", "utf-8"),
-  );
-  const propositionsDefault = "./temp/propositions.json";
-  const propositionsRaw = fs.existsSync(propositionsDefault)
-    ? JSON.parse(fs.readFileSync(propositionsDefault, "utf-8"))
-    : [];
-  processReportData({
-    opinionsRaw,
-    propositionsRaw,
-    summaryPath: "./input/summary.json",
-    configPath: "./input/config.json",
+  const ranMultilingual = maybeProcessMultilingualData({
     inputDir: "./input",
+    configPath: "./input/config.json",
     packageRoot: ".",
     workDir: "./temp",
   });
+
+  if (!ranMultilingual) {
+    // Legacy entry used by `node data.js` / build.js tasks.data — same paths as before.
+    const opinionsRaw = JSON.parse(
+      fs.readFileSync("./temp/opinions.json", "utf-8"),
+    );
+    const propositionsDefault = "./temp/propositions.json";
+    const propositionsRaw = fs.existsSync(propositionsDefault)
+      ? JSON.parse(fs.readFileSync(propositionsDefault, "utf-8"))
+      : [];
+    processReportData({
+      opinionsRaw,
+      propositionsRaw,
+      summaryPath: "./input/summary.json",
+      configPath: "./input/config.json",
+      inputDir: "./input",
+      packageRoot: ".",
+      workDir: "./temp",
+    });
+  }
 }
