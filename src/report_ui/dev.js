@@ -28,15 +28,20 @@ app.get("/", (req, res) => {
     res.send(html);
   } catch (e) {
     console.error(e);
-    res.status(500).send(`<h1>Error</h1><pre>${e.message}</pre>`);
+    res
+      .status(500)
+      .type("text/plain")
+      .send("Error rendering report preview. Check terminal output for details.");
   }
 });
 
-app.listen(PORT, () => {
+// Bind strictly to loopback (127.0.0.1) during local development.
+app.listen(PORT, "127.0.0.1", () => {
   console.log("Server started. Initializing BrowserSync...");
 
   bs.init({
-    proxy: `http://localhost:${PORT}`,
+    proxy: `http://127.0.0.1:${PORT}`,
+    listen: "127.0.0.1",
     files: [
       "src/**/*",
       "temp/**/*",

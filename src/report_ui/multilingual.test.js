@@ -10,6 +10,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { runBuild } from "./build.js";
 import { resolveBuildOptions } from "./data.js";
 import {
   getLanguageLabel,
@@ -394,4 +395,129 @@ describe("processMultilingualReportData and multilingual resolveBuildOptions", (
       fs.rmSync(env.rootDir, { recursive: true, force: true });
     }
   });
+
+  it("builds a complete static multilingual report via runBuild and omits language-picker.js from single-language builds", async () => {
+    const env = setupMultilingualFixture(["en", "es"], {
+      translations: "ui.json",
+    });
+    const outDir = path.join(env.rootDir, "static-out");
+    fs.writeFileSync(path.join(env.inputDir, "logo.svg"), "<svg></svg>");
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      env.writeLang("en", {
+        csvRows: [
+          "topic,opinion,quote,participant_id,AVERAGE_OF_3_BRIDGING",
+          "Climate,Clean energy,Solar is key,p1,0.8",
+        ],
+        summary: {
+          title: "# Climate Report",
+          text: "Summary EN",
+          sub_contents: [{ title: "## Climate", text: "Climate summary EN" }],
+        },
+        propositions: [
+          "topic,proposition,approval_rate",
+          "Climate,Invest in solar,0.85",
+        ],
+      });
+      env.writeLang("es", {
+        csvRows: [
+          "topic,opinion,quote,participant_id,AVERAGE_OF_3_BRIDGING",
+          "Clima,Energía limpia,La energía solar es clave,p1,0.8",
+        ],
+        summary: {
+          title: "# Informe Climático",
+          text: "Resumen ES",
+          sub_contents: [{ title: "## Clima", text: "Resumen climático ES" }],
+        },
+        propositions: [
+          "topic,proposition,approval_rate",
+          "Clima,Invertir en energía solar,0.85",
+        ],
+      });
+      fs.writeFileSync(
+        path.join(env.inputDir, "es", "ui.json"),
+        JSON.stringify({
+          locale: "es-ES",
+          sections: { executiveSummary: "Resumen Ejecutivo UI" },
+        }),
+      );
+
+      const res = await runBuild(
+        [
+          "node",
+          "build.js",
+          "static",
+          "--inputDir",
+          env.inputDir,
+          "--outputDir",
+          outDir,
+        ],
+        env.rootDir,
+      );
+      assert.equal(res.outputDir, outDir);
+      assert.equal(fs.existsSync(path.join(outDir, "index.html")), true);
+      assert.equal(fs.existsSync(path.join(outDir, "logo.svg")), true);
+      assert.equal(fs.existsSync(path.join(outDir, "quotes.json")), true);
+      assert.equal(fs.existsSync(path.join(outDir, "quotes.en.json")), true);
+      assert.equal(fs.existsSync(path.join(outDir, "quotes.es.json")), true);
+      assert.equal(fs.existsSync(path.join(outDir, "index.mustache")), false);
+
+      const builtHtml = fs.readFileSync(path.join(outDir, "index.html"), "utf-8");
+      assert.match(builtHtml, /Resumen Ejecutivo UI/);
+
+      const esQuotes = JSON.parse(
+        fs.readFileSync(path.join(outDir, "quotes.es.json"), "utf-8"),
+      );
+      assert.equal(esQuotes[0].quote, "La energía solar es clave");
+
+      // Incremental static finalization prunes stale quotes.<removedLang>.json files
+      const staleWorkDir = path.join(env.rootDir, "inc-work");
+      fs.mkdirSync(staleWorkDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(staleWorkDir, "data-static.json"),
+        JSON.stringify({ hasLanguagePicker: false }),
+      );
+      fs.writeFileSync(path.join(staleWorkDir, "quotes.json"), "[]");
+      fs.writeFileSync(path.join(outDir, "quotes.fr.json"), "[]");
+      const { finalizeStaticLanguageAssets } = await import("./multilingual.js");
+      finalizeStaticLanguageAssets(staleWorkDir, outDir);
+      assert.equal(fs.existsSync(path.join(outDir, "quotes.fr.json")), false);
+      assert.equal(fs.existsSync(path.join(outDir, "quotes.es.json")), false);
+      assert.equal(fs.existsSync(path.join(outDir, "quotes.json")), true);
+
+      // Explicit --opinions / --summary flags still run a single-language build
+      const singleOutDir = path.join(env.rootDir, "single-out");
+      await runBuild(
+        [
+          "node",
+          "build.js",
+          "static",
+          "--opinions",
+          path.join(env.inputDir, "es", "opinions.csv"),
+          "--summary",
+          path.join(env.inputDir, "es", "summary.json"),
+          "--config",
+          env.configPath,
+          "--outputDir",
+          singleOutDir,
+        ],
+        env.rootDir,
+      );
+      assert.equal(fs.existsSync(path.join(singleOutDir, "index.html")), true);
+      assert.equal(fs.existsSync(path.join(singleOutDir, "quotes.json")), true);
+      assert.equal(
+        fs.existsSync(path.join(singleOutDir, "quotes.es.json")),
+        false,
+      );
+      assert.equal(
+        fs.existsSync(path.join(singleOutDir, "language-picker.js")),
+        false,
+      );
+    } finally {
+      console.log = origLog;
+      fs.rmSync(env.rootDir, { recursive: true, force: true });
+    }
+  });
 });
+

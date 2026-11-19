@@ -569,3 +569,130 @@ export function maybeProcessMultilingualData({
   });
   return true;
 }
+
+/**
+ * Copies custom translation file candidates (`<name>` or `<name>.json`) from
+ * `sourceDir` into `destDir` when present and safely contained in `sourceDir`.
+ *
+ * @param {string|undefined} translationsSetting
+ * @param {string} sourceDir
+ * @param {string} destDir
+ */
+export function stageTranslationSettingFile(
+  translationsSetting,
+  sourceDir,
+  destDir,
+) {
+  if (!translationsSetting || typeof translationsSetting !== "string") return;
+  const resolvedSource = path.resolve(sourceDir);
+  for (const candidate of [
+    translationsSetting,
+    `${translationsSetting}.json`,
+  ]) {
+    const srcPath = path.resolve(resolvedSource, candidate);
+    if (!srcPath.startsWith(resolvedSource + path.sep)) continue;
+    if (fs.existsSync(srcPath) && fs.statSync(srcPath).isFile()) {
+      const relSubpath = path.relative(resolvedSource, srcPath);
+      const targetPath = path.join(destDir, relSubpath);
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.copyFileSync(srcPath, targetPath);
+      return;
+    }
+  }
+}
+
+/**
+ * Stages per-language subdirectories (`opinions.csv`, `summary.json`, optional
+ * `propositions.csv`, `translations.json`, `config.json`) into `stagedInput`.
+ *
+ * @param {Object} params
+ * @param {Object} params.options - Resolved build options from `resolveBuildOptions`.
+ * @param {Object} params.rootConfig - Parsed root `config.json`.
+ * @param {string} params.stagedInput - Destination staged input directory.
+ * @returns {string} `stagedInput`
+ */
+export function stageMultilingualInputs({ options, rootConfig, stagedInput }) {
+  if (fs.existsSync(options.inputDir)) {
+    stageTranslationSettingFile(
+      rootConfig.translations,
+      options.inputDir,
+      stagedInput,
+    );
+  }
+  for (const { code, overrides, langDir } of options.languages) {
+    const stagedLangDir = path.join(stagedInput, code);
+    fs.mkdirSync(stagedLangDir, { recursive: true });
+    fs.copyFileSync(
+      path.join(langDir, "opinions.csv"),
+      path.join(stagedLangDir, "opinions.csv"),
+    );
+    fs.copyFileSync(
+      path.join(langDir, "summary.json"),
+      path.join(stagedLangDir, "summary.json"),
+    );
+    for (const optFile of [
+      "propositions.csv",
+      "translations.json",
+      "config.json",
+    ]) {
+      const srcOpt = path.join(langDir, optFile);
+      if (fs.existsSync(srcOpt)) {
+        fs.copyFileSync(srcOpt, path.join(stagedLangDir, optFile));
+      }
+    }
+    const langConfigPath = path.join(langDir, "config.json");
+    const langFileConfig = fs.existsSync(langConfigPath)
+      ? readJsonFile(langConfigPath)
+      : {};
+    const customTrans =
+      overrides?.translations ??
+      langFileConfig.translations ??
+      rootConfig.translations;
+    stageTranslationSettingFile(customTrans, langDir, stagedLangDir);
+    if (fs.existsSync(options.inputDir)) {
+      stageTranslationSettingFile(customTrans, options.inputDir, stagedInput);
+    }
+  }
+  return stagedInput;
+}
+
+/**
+ * Copies `quotes.json` and any per-language `quotes.<code>.json` artifacts
+ * from `workDir` to `staticOutDir`, prunes stale `quotes.<removedLang>.json`
+ * artifacts from prior incremental builds, and removes `language-picker.js`
+ * when only a single language is active.
+ *
+ * @param {string} workDir
+ * @param {string} staticOutDir
+ */
+export function finalizeStaticLanguageAssets(workDir, staticOutDir) {
+  let hasLanguagePicker = false;
+  const freshQuoteFiles = new Set();
+  if (fs.existsSync(workDir)) {
+    const staticJsonPath = path.join(workDir, "data-static.json");
+    if (fs.existsSync(staticJsonPath)) {
+      const staticData = readJsonFile(staticJsonPath);
+      hasLanguagePicker = Boolean(staticData.hasLanguagePicker);
+    }
+    for (const file of fs.readdirSync(workDir)) {
+      if (QUOTE_ASSET_RE.test(file)) {
+        freshQuoteFiles.add(file);
+        fs.copyFileSync(
+          path.join(workDir, file),
+          path.join(staticOutDir, file),
+        );
+      }
+    }
+  }
+  if (fs.existsSync(staticOutDir)) {
+    for (const existing of fs.readdirSync(staticOutDir)) {
+      if (QUOTE_ASSET_RE.test(existing) && !freshQuoteFiles.has(existing)) {
+        fs.rmSync(path.join(staticOutDir, existing), { force: true });
+      }
+    }
+  }
+  if (!hasLanguagePicker) {
+    const pickerScript = path.join(staticOutDir, "language-picker.js");
+    if (fs.existsSync(pickerScript)) fs.rmSync(pickerScript);
+  }
+}

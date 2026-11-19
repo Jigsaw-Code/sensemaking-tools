@@ -14,7 +14,15 @@ import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import Mustache from "mustache";
 import { parseCsv, processReportData, resolveBuildOptions } from "./data.js";
+import {
+  finalizeStaticLanguageAssets,
+  maybeProcessMultilingualData,
+  readJsonFile,
+  stageMultilingualInputs,
+  stageTranslationSettingFile,
+} from "./multilingual.js";
 
 const packageRoot = path.dirname(fileURLToPath(import.meta.url));
 
@@ -120,6 +128,7 @@ let ctx = {
   summaryPath: null,
   configPath: null,
   useLegacyDataJs: true,
+  forceSingleLanguage: false,
 };
 
 /**
@@ -145,6 +154,7 @@ function resetDefaultCtx() {
     summaryPath: null,
     configPath: null,
     useLegacyDataJs: true,
+    forceSingleLanguage: false,
   };
 }
 
@@ -164,6 +174,22 @@ function convertCsvToJson(csvPath, jsonPath) {
     console.error(e.message || e);
     process.exit(1);
   }
+}
+
+/**
+ * Renders `src/index.mustache` against a JSON data file and writes `temp/raw.html`.
+ *
+ * @param {string} dataJsonFilename - Filename inside `ctx.workDir`.
+ */
+function renderTemplateToRawHtml(dataJsonFilename) {
+  const templatePath = path.join(packageRoot, "src", "index.mustache");
+  const dataPath = path.join(ctx.workDir, dataJsonFilename);
+  const template = fs.readFileSync(templatePath, "utf-8");
+  const data = JSON.parse(fs.readFileSync(dataPath, "utf-8"));
+  fs.writeFileSync(
+    path.join(ctx.workDir, "raw.html"),
+    Mustache.render(template, data),
+  );
 }
 
 /**
@@ -199,11 +225,28 @@ const tasks = {
 
   /**
    * Converts input CSV data to JSON and runs the data processing script.
-   * Uses `parseCsv` (PapaParse) for conversion and executes `data.js` (legacy)
-   * or processReportData (explicit paths).
+   * Supports both single-language inputs and `config.languages` subfolders.
    */
   data: () => {
     console.log("...converting opinions csv to json and processing data");
+    const configPath =
+      ctx.configPath ||
+      (fs.existsSync(path.join(ctx.inputDir, "config.json"))
+        ? path.join(ctx.inputDir, "config.json")
+        : null);
+
+    if (
+      !ctx.forceSingleLanguage &&
+      maybeProcessMultilingualData({
+        inputDir: ctx.inputDir,
+        configPath,
+        packageRoot,
+        workDir: ctx.workDir,
+      })
+    ) {
+      return;
+    }
+
     const opinionsJson = path.join(ctx.workDir, "opinions.json");
     convertCsvToJson(ctx.opinionsCsv, opinionsJson);
 
@@ -223,11 +266,6 @@ const tasks = {
       : [];
     const summaryPath =
       ctx.summaryPath || path.join(ctx.inputDir, "summary.json");
-    const configPath =
-      ctx.configPath ||
-      (fs.existsSync(path.join(ctx.inputDir, "config.json"))
-        ? path.join(ctx.inputDir, "config.json")
-        : null);
 
     processReportData({
       opinionsRaw,
@@ -246,10 +284,7 @@ const tasks = {
    */
   htmlStatic: () => {
     console.log("...generating HTML (Static)");
-    const html = run(
-      `npx -y -q mustache "${rel(path.join(ctx.workDir, "data-static.json"))}" src/index.mustache`,
-    );
-    fs.writeFileSync(path.join(ctx.workDir, "raw.html"), html);
+    renderTemplateToRawHtml("data-static.json");
   },
 
   /**
@@ -258,10 +293,7 @@ const tasks = {
    */
   htmlInline: () => {
     console.log("...generating HTML (Inline)");
-    const html = run(
-      `npx -y -q mustache "${rel(path.join(ctx.workDir, "data-inline.json"))}" src/index.mustache`,
-    );
-    fs.writeFileSync(path.join(ctx.workDir, "raw.html"), html);
+    renderTemplateToRawHtml("data-inline.json");
   },
 
   /**
@@ -280,7 +312,7 @@ const tasks = {
       });
     }
 
-    cp(path.join(ctx.workDir, "quotes.json"), ctx.staticOutDir);
+    finalizeStaticLanguageAssets(ctx.workDir, ctx.staticOutDir);
     cp(
       path.join(ctx.workDir, "raw.html"),
       path.join(ctx.staticOutDir, "index.html"),
@@ -452,18 +484,35 @@ function stageExplicitInputs(options, workDir) {
   const stagedInput = path.join(workDir, "staged-input");
   mkdir(stagedInput);
 
-  fs.copyFileSync(
-    options.opinionsPath,
-    path.join(stagedInput, "opinions.csv"),
-  );
-  fs.copyFileSync(options.summaryPath, path.join(stagedInput, "summary.json"));
-
   if (options.configPath) {
     fs.copyFileSync(
       options.configPath,
       path.join(stagedInput, "config.json"),
     );
   }
+
+  const rootConfig =
+    options.configPath && fs.existsSync(options.configPath)
+      ? readJsonFile(options.configPath)
+      : {};
+
+  if (fs.existsSync(options.inputDir)) {
+    for (const name of fs.readdirSync(options.inputDir)) {
+      if (name.startsWith("logo.")) {
+        cp(path.join(options.inputDir, name), stagedInput);
+      }
+    }
+  }
+
+  if (options.isMultilingual && options.languages) {
+    return stageMultilingualInputs({ options, rootConfig, stagedInput });
+  }
+
+  fs.copyFileSync(
+    options.opinionsPath,
+    path.join(stagedInput, "opinions.csv"),
+  );
+  fs.copyFileSync(options.summaryPath, path.join(stagedInput, "summary.json"));
 
   if (options.propositionsPath) {
     fs.copyFileSync(
@@ -473,27 +522,15 @@ function stageExplicitInputs(options, workDir) {
   }
 
   if (fs.existsSync(options.inputDir)) {
-    for (const name of fs.readdirSync(options.inputDir)) {
-      if (name.startsWith("logo.")) {
-        cp(path.join(options.inputDir, name), stagedInput);
-      }
-    }
     const translations = path.join(options.inputDir, "translations.json");
     if (fs.existsSync(translations)) {
       cp(translations, stagedInput);
     }
-    if (options.configPath && fs.existsSync(options.configPath)) {
-      const config = JSON.parse(fs.readFileSync(options.configPath, "utf-8"));
-      if (config.translations) {
-        const t1 = path.join(options.inputDir, config.translations);
-        const t2 = path.join(
-          options.inputDir,
-          `${config.translations}.json`,
-        );
-        if (fs.existsSync(t1)) cp(t1, stagedInput);
-        else if (fs.existsSync(t2)) cp(t2, stagedInput);
-      }
-    }
+    stageTranslationSettingFile(
+      rootConfig.translations,
+      options.inputDir,
+      stagedInput,
+    );
   }
 
   return stagedInput;
@@ -545,7 +582,7 @@ export async function runBuild(argv = process.argv, cwd = process.cwd()) {
     return { outputDir: ctx.staticOutDir };
   }
 
-  // Explicit paths: prepare workDir, stage inputs, then run the same npx steps.
+  // Explicit paths: prepare workDir, stage inputs, then run the same steps.
   const workDir = path.join(packageRoot, "temp");
   ctx = {
     inputDir: path.join(workDir, "staged-input"),
@@ -563,6 +600,7 @@ export async function runBuild(argv = process.argv, cwd = process.cwd()) {
     summaryPath: null,
     configPath: null,
     useLegacyDataJs: false,
+    forceSingleLanguage: !options.isMultilingual,
   };
 
   if (mode === "inline") {
@@ -575,11 +613,17 @@ export async function runBuild(argv = process.argv, cwd = process.cwd()) {
   console.log("...staging inputs");
   const stagedInput = stageExplicitInputs(options, workDir);
   ctx.inputDir = stagedInput;
-  ctx.opinionsCsv = path.join(stagedInput, "opinions.csv");
-  ctx.propositionsCsv = fs.existsSync(path.join(stagedInput, "propositions.csv"))
-    ? path.join(stagedInput, "propositions.csv")
-    : null;
-  ctx.summaryPath = path.join(stagedInput, "summary.json");
+  ctx.opinionsCsv = options.isMultilingual
+    ? null
+    : path.join(stagedInput, "opinions.csv");
+  ctx.propositionsCsv =
+    !options.isMultilingual &&
+    fs.existsSync(path.join(stagedInput, "propositions.csv"))
+      ? path.join(stagedInput, "propositions.csv")
+      : null;
+  ctx.summaryPath = options.isMultilingual
+    ? null
+    : path.join(stagedInput, "summary.json");
   ctx.configPath = fs.existsSync(path.join(stagedInput, "config.json"))
     ? path.join(stagedInput, "config.json")
     : null;
