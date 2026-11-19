@@ -61,14 +61,43 @@
  * @type {{ topics: Topic[], demographics: [Demographic[]] quotes?: RawQuote[], options: { logo: string, overviewChart: string, hasToggle: boolean, sampleQuoteCount: number, topOpinionCount: number, topicColors: string[] } }}
  */
 window.PAYLOAD = window.PAYLOAD || {};
-// console.log(window.PAYLOAD);
 
-const i18n = window.PAYLOAD.i18n || {};
-const numberFormatter = new Intl.NumberFormat(i18n.locale || "en");
-const percentFormatter = new Intl.NumberFormat(i18n.locale || "en", {
+let i18n = {};
+let numberFormatter = new Intl.NumberFormat("en");
+let percentFormatter = new Intl.NumberFormat("en", {
   style: "percent",
   maximumFractionDigits: 1,
 });
+let TOPIC_PALETTE = ["#333"];
+let DEMOGRAPHIC_PALETTE = ["#333"];
+let NUM_TOP_OPINIONS = 10;
+let OVERVIEW_CHART_TYPE = "toggle";
+let lowSampleThreshold = 30;
+
+/**
+ * Refreshes active locale formatters and chart configuration variables from
+ * the given report payload.
+ *
+ * @param {Object} payload
+ */
+function applyActivePayload(payload) {
+  const safePayload = payload || {};
+  const opts = safePayload.options || {};
+  i18n = safePayload.i18n || {};
+  const locale = i18n.locale || "en";
+  numberFormatter = new Intl.NumberFormat(locale);
+  percentFormatter = new Intl.NumberFormat(locale, {
+    style: "percent",
+    maximumFractionDigits: 1,
+  });
+  TOPIC_PALETTE = opts.topicColors || ["#333"];
+  DEMOGRAPHIC_PALETTE = opts.demographicColors || ["#333"];
+  NUM_TOP_OPINIONS = opts.topOpinionCount || 10;
+  OVERVIEW_CHART_TYPE = opts.overviewChart || "toggle";
+  lowSampleThreshold = opts.lowSampleThreshold ?? 30;
+}
+
+applyActivePayload(window.PAYLOAD);
 
 /**
  * Formats a number according to the active locale.
@@ -107,35 +136,8 @@ function formatQuotes(count) {
 }
 
 /**
- * Default color palette used for visualizing different topics.
- * @constant {string[]}
- */
-const TOPIC_PALETTE = window.PAYLOAD.options.topicColors || ["#333"];
-const DEMOGRAPHIC_PALETTE = window.PAYLOAD.options.demographicColors || [
-  "#333",
-];
-
-/**
- * Default number of top opinions to display in the Opinion Chart view.
- * @constant {number}
- */
-const NUM_TOP_OPINIONS = window.PAYLOAD.options.topOpinionCount || 10;
-
-/**
- * Overview chart type
- * @constant {string}
- */
-const OVERVIEW_CHART_TYPE = window.PAYLOAD.options.overviewChart || "toggle";
-
-/**
- * Quote threshold for warning
- * @constant {number}
- */
-let lowSampleThreshold = window.PAYLOAD.options.lowSampleThreshold ?? 30;
-
-/**
  * Global modal opinion ID
- * @constant {string}
+ * @type {string}
  */
 let currentDrawerId = "";
 /** @type {{ key: string, value: string }[]} */
@@ -145,6 +147,8 @@ let currentDrawerFilters = [];
 let flatOpinions = [];
 /** @type {Map<string, RawQuote[]>} */
 let quoteMap;
+/** @type {Map<string, Map<string, RawQuote[]>>} */
+const quoteMapCacheByLang = new Map();
 /** @type {{ key: string, value: string }[][]} */
 let compareGroups = [[]];
 let activeOverviewChart = "topics";
@@ -598,8 +602,8 @@ function createParticipantChart() {
   const data = window.PAYLOAD.demographics;
   const id = "participant-overview-chart";
   // The section is omitted from the template when there is no demographic data.
-  if (!document.getElementById(id)) return;
-  createDemographicChart({ id, data });
+  if (!document.getElementById(id)) return null;
+  return createDemographicChart({ id, data });
 }
 
 /**
@@ -983,27 +987,46 @@ function createQuotesDrawerParticipantChart() {
  *
  * @returns {Promise<Map<string, string[]>>} Map where Key = fullID, Value = Array of quote strings.
  */
-async function loadQuotesData() {
+async function loadQuotesData(expectedGeneration = currentMountGeneration) {
+  const langKey = window.PAYLOAD.code || "default";
+  if (quoteMapCacheByLang.has(langKey)) {
+    const cached = quoteMapCacheByLang.get(langKey);
+    if (expectedGeneration === currentMountGeneration) {
+      quoteMap = cached;
+    }
+    return cached;
+  }
+
   let quotes = window.PAYLOAD.quotes;
   if (!quotes) {
+    const quotesUrl = window.PAYLOAD.quotesFile || "quotes.json";
     try {
-      const response = await fetch("quotes.json");
+      const response = await fetch(quotesUrl);
       if (!response.ok) throw new Error(`status: ${response.status}`);
       quotes = await response.json();
     } catch (error) {
-      console.error("Could not load quotes.json:", error);
-      return new Map();
+      console.error(`Could not load ${quotesUrl}:`, error);
+      const emptyMap = new Map();
+      if (expectedGeneration === currentMountGeneration) {
+        quoteMap = emptyMap;
+      }
+      return emptyMap;
     }
   }
 
   // Create lookup map for quick access by opinion.fullID
-  quoteMap = new Map();
+  const builtMap = new Map();
   quotes.forEach((q) => {
-    if (!quoteMap.has(q.id)) {
-      quoteMap.set(q.id, []);
+    if (!builtMap.has(q.id)) {
+      builtMap.set(q.id, []);
     }
-    quoteMap.get(q.id).push({ ...q });
+    builtMap.get(q.id).push({ ...q });
   });
+  quoteMapCacheByLang.set(langKey, builtMap);
+  if (expectedGeneration === currentMountGeneration) {
+    quoteMap = builtMap;
+  }
+  return builtMap;
 }
 
 /**
@@ -1011,9 +1034,11 @@ async function loadQuotesData() {
  * Binds click events to ".button-quotes" to look up quotes via the Opinion's `fullID`.
  */
 async function createQuotesDrawer() {
+  const gen = currentMountGeneration;
   // Flatten opinions to find metadata by ID easily
   flatOpinions = window.PAYLOAD.topics.map((topic) => topic.opinions).flat();
-  await loadQuotesData();
+  await loadQuotesData(gen);
+  if (gen !== currentMountGeneration) return null;
 
   let cleanupDemographicChart = null;
 
@@ -1034,12 +1059,13 @@ async function createQuotesDrawer() {
   });
 
   // keyup event listener for escape key to close modal
-  document.addEventListener("keyup", (event) => {
+  const onEscapeKey = (event) => {
     if (event.key === "Escape") {
       const drawerSel = d3.select("#drawer");
       if (drawerSel.classed("is-open")) closeModal();
     }
-  });
+  };
+  document.addEventListener("keyup", onEscapeKey);
 
   d3.selectAll(".drawer-quotes-filters select").on("change", function () {
     const key = d3.select(this).attr("data-key");
@@ -1048,6 +1074,11 @@ async function createQuotesDrawer() {
     if (value) currentDrawerFilters.push({ key, value });
     updateQuotesDrawer();
   });
+
+  return () => {
+    closeModal();
+    document.removeEventListener?.("keyup", onEscapeKey);
+  };
 }
 
 /**
@@ -1055,7 +1086,7 @@ async function createQuotesDrawer() {
  * Binds click events to ".button-filter-compare" to launch the moda.
  */
 async function createFilterCompare() {
-  if (!document.getElementById("filter-compare")) return;
+  if (!document.getElementById("filter-compare")) return null;
   const GROUP_LABELS = ["A", "B", "C", "D"];
   const demographics = window.PAYLOAD.demographics;
   const modalSel = d3.select("#filter-compare");
@@ -1173,9 +1204,15 @@ async function createFilterCompare() {
     closeModal();
   });
 
-  document.addEventListener("keyup", (event) => {
+  const onEscapeKey = (event) => {
     if (event.key === "Escape" && modalSel.classed("is-open")) closeModal();
-  });
+  };
+  document.addEventListener("keyup", onEscapeKey);
+
+  return () => {
+    closeModal();
+    document.removeEventListener?.("keyup", onEscapeKey);
+  };
 }
 
 /**
@@ -1209,7 +1246,8 @@ function createShare() {
   d3.selectAll(".button-share").on("click", function () {
     const id = d3.select(this).attr("data-id");
     const text = d3.select(this).attr("data-text");
-    const url = `${window.location.origin}${window.location.pathname}#${id}`;
+    const search = window.location.search || "";
+    const url = `${window.location.origin}${window.location.pathname}${search}#${id}`;
     const shareTitleTemplate =
       i18n.sections?.shareModalTitle ||
       `${i18n.sections?.share || "Share"} {title}`;
@@ -1313,20 +1351,66 @@ function createDrawerToggle() {
   });
 }
 
-// Application entry point: initialize all components and render the default view.
-(() => {
+let currentMountGeneration = 0;
+let removeParticipantResizeListener = null;
+let cleanupDrawerListener = null;
+let cleanupFilterCompareListener = null;
+
+function teardownReportView() {
+  currentMountGeneration += 1;
+  removeOverviewResizeListener?.();
+  removeOverviewResizeListener = null;
+  removeParticipantResizeListener?.();
+  removeParticipantResizeListener = null;
+  cleanupDrawerListener?.();
+  cleanupDrawerListener = null;
+  cleanupFilterCompareListener?.();
+  cleanupFilterCompareListener = null;
+
+  document.querySelectorAll("[data-tippy-root]").forEach((popperEl) => {
+    if (popperEl._tippy && typeof popperEl._tippy.destroy === "function") {
+      popperEl._tippy.destroy();
+    } else {
+      popperEl.remove();
+    }
+  });
+
+  currentDrawerId = "";
+  currentDrawerFilters = [];
+  compareGroups = [[]];
+}
+
+function mountReportView(payload = window.PAYLOAD) {
+  applyActivePayload(payload);
+  const gen = currentMountGeneration;
   if (OVERVIEW_CHART_TYPE === "toggle") createToggle();
 
   activeOverviewChart =
     OVERVIEW_CHART_TYPE === "opinions" ? "opinions" : "topics";
   renderOverviewChart();
-  createParticipantChart();
+  removeParticipantResizeListener = createParticipantChart() || null;
   createDonutCharts();
-  createQuotesDrawer();
-  createFilterCompare();
+  createQuotesDrawer().then((cleanup) => {
+    if (gen === currentMountGeneration) cleanupDrawerListener = cleanup;
+    else cleanup?.();
+  });
+  createFilterCompare().then((cleanup) => {
+    if (gen === currentMountGeneration) cleanupFilterCompareListener = cleanup;
+    else cleanup?.();
+  });
   createShare();
   createMenu();
-  createPrint();
   createContentToggle();
   createDrawerToggle();
+}
+
+window.REPORT_UI = {
+  teardown: teardownReportView,
+  mount: mountReportView,
+};
+
+// Application entry point: initialize print listener and mount the initial view.
+(() => {
+  createPrint();
+  mountReportView(window.PAYLOAD);
 })();

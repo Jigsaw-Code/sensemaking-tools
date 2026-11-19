@@ -297,21 +297,94 @@ body > header .logo {
 	object-position: left center;
 }
 
+[dir="rtl"] body > header .logo {
+	object-position: right center;
+}
+
 body > header > div {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
+	gap: 1rem;
 	width: 100%;
 	max-width: 1256px;
 	margin: 0 auto;
 	padding: 0 2rem;
 }
 
-body > header button {
+.header-actions {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	margin-inline-start: auto;
+}
+
+.language-picker {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	background: var(--color-input-bg);
+	border: 1px solid var(--color-border);
+	border-radius: var(--border-radius);
+	transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.language-picker:hover {
+	background: var(--color-button-hover);
+}
+
+.language-picker:focus-within {
+	outline: 2px solid var(--color-blue-medium);
+	outline-offset: 2px;
+}
+
+.language-picker > img,
+.language-picker > svg {
+	width: 1.125rem;
+	height: 1.125rem;
+	position: absolute;
+	inset-inline-start: 0.75rem;
+	pointer-events: none;
+	flex-shrink: 0;
+}
+
+.language-picker select {
+	appearance: none;
+	-webkit-appearance: none;
+	border: none;
+	background-color: transparent;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23333'/%3E%3C/svg%3E");
+	background-repeat: no-repeat;
+	background-position: right 0.75rem center;
+	background-size: 10px 6px;
+	padding-block: 0.5rem;
+	padding-inline-start: 2.25rem;
+	padding-inline-end: 2rem;
+	font-size: var(--14px);
+	font-weight: 500;
+	line-height: 1.25;
+	color: var(--color-text);
+	cursor: pointer;
+}
+
+[dir="rtl"] .language-picker select {
+	background-position: left 0.75rem center;
+}
+
+.language-picker select:focus {
+	outline: none;
+}
+
+body > header .button-menu {
 	width: 2.5rem;
 	height: 2.5rem;
 	padding: 0.5rem;
 	display: none;
+}
+
+body > header .button-menu img,
+body > header .button-menu svg {
+	margin-inline-end: 0;
 }
 
 #content {
@@ -1554,8 +1627,10 @@ article.topic {
 		padding: 0 1rem;
 	}
 
-	body > header button {
-		display: block;
+	body > header .button-menu {
+		display: flex;
+		align-items: center;
+		justify-content: center;
 	}
 }
 

@@ -9,9 +9,10 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 import { runBuild } from "./build.js";
-import { resolveBuildOptions } from "./data.js";
+import { processReportData, resolveBuildOptions } from "./data.js";
 import {
   getLanguageLabel,
   inferLocaleDirection,
@@ -520,4 +521,327 @@ describe("processMultilingualReportData and multilingual resolveBuildOptions", (
     }
   });
 });
+
+describe("index.mustache conditional picker and src/language-picker.js", () => {
+  const indexTemplate = fs.readFileSync(
+    path.join(packageRoot, "src", "index.mustache"),
+    "utf-8",
+  );
+  const pickerSrc = fs.readFileSync(
+    path.join(packageRoot, "src", "language-picker.js"),
+    "utf-8",
+  );
+
+  it("omits language-picker.js and picker markup in single-language HTML and includes them when multilingual", async () => {
+    const Mustache = (await import("mustache")).default;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "report-ui-single-"));
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      const summaryPath = path.join(tmpDir, "summary.json");
+      fs.writeFileSync(
+        summaryPath,
+        JSON.stringify({
+          title: "Single",
+          text: "Summary",
+          sub_contents: [{ title: "Topic", text: "Topic summary" }],
+        }),
+      );
+      const single = processReportData({
+        opinionsRaw: [
+          {
+            topic: "Topic",
+            opinion: "Opinion",
+            quote: "Quote",
+            participant_id: "p1",
+            AVERAGE_OF_3_BRIDGING: "0.9",
+          },
+        ],
+        summaryPath,
+        inputDir: tmpDir,
+        packageRoot,
+        workDir: tmpDir,
+      });
+
+      const singleHtml = Mustache.render(indexTemplate, single.dataStatic);
+      assert.doesNotMatch(singleHtml, /id="language-select"/);
+      assert.doesNotMatch(singleHtml, /language-picker\.js/);
+      assert.doesNotMatch(singleHtml, /class="lang-layout-template"/);
+    } finally {
+      console.log = origLog;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    const env = setupMultilingualFixture(["en", "ar"]);
+    console.log = () => {};
+    try {
+      env.writeLang("en", {
+        csvRows: [
+          "topic,opinion,quote,participant_id,AVERAGE_OF_3_BRIDGING",
+          "Economy,Jobs,More jobs,p1,0.8",
+        ],
+        summary: {
+          title: "English Report",
+          text: "EN summary",
+          sub_contents: [{ title: "Economy", text: "EN topic" }],
+        },
+      });
+      env.writeLang("ar", {
+        csvRows: [
+          "topic,opinion,quote,participant_id,AVERAGE_OF_3_BRIDGING",
+          "الاقتصاد,الوظائف,المزيد من الوظائف,p1,0.8",
+        ],
+        summary: {
+          title: "تقرير عربي",
+          text: "ملخص",
+          sub_contents: [{ title: "الاقتصاد", text: "موضوع" }],
+        },
+      });
+
+      const multi = processMultilingualReportData({
+        inputDir: env.inputDir,
+        configPath: env.configPath,
+        packageRoot,
+        workDir: env.workDir,
+      });
+      const multiHtml = Mustache.render(indexTemplate, multi.dataStatic);
+      assert.match(multiHtml, /id="language-select"/);
+      assert.match(multiHtml, /<script src="language-picker\.js" inline><\/script>/);
+      assert.match(
+        multiHtml,
+        /<option value="en" selected>English<\/option>/,
+      );
+      assert.match(multiHtml, /<option value="ar">العربية<\/option>/);
+      assert.match(
+        multiHtml,
+        /<template class="lang-layout-template" data-lang="ar">/,
+      );
+    } finally {
+      console.log = origLog;
+      fs.rmSync(env.rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("applies initial ?lang= pre-mount, switches languages via REPORT_UI, and blocks unknown codes", () => {
+    class MockFrag {
+      constructor(marker) {
+        this.marker = marker;
+      }
+      cloneNode() {
+        return new MockFrag(this.marker);
+      }
+    }
+
+    const payloadsByLang = {
+      en: {
+        code: "en",
+        label: "English",
+        title: "English Report",
+        topics: [{ topicID: "en-t" }],
+        demographics: [],
+        options: { overviewChart: "toggle" },
+        i18n: {
+          locale: "en",
+          direction: "ltr",
+          meta: {
+            titlePrefix: "Report",
+            skipToMain: "Skip EN",
+            logoAlt: "Logo EN",
+            openMenuAlt: "Menu EN",
+            languagePickerLabel: "Language",
+          },
+        },
+      },
+      ar: {
+        code: "ar",
+        label: "العربية",
+        title: "تقرير عربي",
+        topics: [{ topicID: "ar-t" }],
+        demographics: [],
+        options: { overviewChart: "toggle" },
+        i18n: {
+          locale: "ar",
+          direction: "rtl",
+          meta: {
+            titlePrefix: "تقرير",
+            skipToMain: "تخطي",
+            logoAlt: "شعار",
+            openMenuAlt: "قائمة",
+            languagePickerLabel: "اللغة",
+          },
+        },
+      },
+    };
+
+    const htmlAttrs = new Map([
+      ["lang", "en"],
+      ["dir", "ltr"],
+    ]);
+    const skipEl = { textContent: "Skip EN" };
+    const logoImg = {
+      attrs: new Map(),
+      setAttribute(k, v) {
+        this.attrs.set(k, v);
+      },
+    };
+    const menuImg = {
+      attrs: new Map(),
+      setAttribute(k, v) {
+        this.attrs.set(k, v);
+      },
+    };
+    const pickerLabelEl = { textContent: "Language" };
+    let selectChangeHandler = null;
+    const selectEl = {
+      value: "en",
+      attrs: new Map(),
+      setAttribute(k, v) {
+        this.attrs.set(k, v);
+      },
+      addEventListener(evt, fn) {
+        if (evt === "change") selectChangeHandler = fn;
+      },
+    };
+    const bodyContainer = {
+      childNodes: [new MockFrag("en-initial")],
+      currentContent: null,
+      replaceChildren(frag) {
+        this.currentContent = frag;
+      },
+    };
+    const arTemplateEl = {
+      getAttribute(k) {
+        return k === "data-lang" ? "ar" : null;
+      },
+      content: new MockFrag("ar-template"),
+    };
+
+    let scrolledTarget = false;
+    const hashTargetEl = {
+      scrollIntoView() {
+        scrolledTarget = true;
+      },
+    };
+
+    let currentHref =
+      "https://example.org/report/index.html?lang=ar#topic-ar";
+    let teardownCalls = 0;
+    let mountCalls = 0;
+    const rafQueue = [];
+
+    const sandbox = {
+      URL,
+      URLSearchParams,
+      Object,
+      Array,
+      Map,
+      setTimeout,
+      window: {
+        PAYLOAD: {
+          ...payloadsByLang.en,
+          defaultLang: "en",
+          languages: [
+            { code: "en", label: "English", isDefault: true },
+            { code: "ar", label: "العربية", isDefault: false },
+          ],
+          payloadsByLang: { ar: payloadsByLang.ar },
+        },
+        location: {
+          get href() {
+            return currentHref;
+          },
+          get search() {
+            return new URL(currentHref).search;
+          },
+          get hash() {
+            return new URL(currentHref).hash;
+          },
+        },
+        history: {
+          replaceState(_state, _title, nextUrl) {
+            currentHref = String(nextUrl);
+          },
+        },
+        requestAnimationFrame(fn) {
+          rafQueue.push(fn);
+        },
+      },
+      document: {
+        title: "Report - English Report",
+        documentElement: {
+          setAttribute(k, v) {
+            htmlAttrs.set(k, v);
+          },
+        },
+        createDocumentFragment() {
+          return {
+            appendChild() {},
+            cloneNode() {
+              return new MockFrag("en-restored");
+            },
+          };
+        },
+        getElementById(id) {
+          if (id === "report-body-container") return bodyContainer;
+          if (id === "language-select") return selectEl;
+          if (id === "topic-ar") return hashTargetEl;
+          return null;
+        },
+        querySelector(sel) {
+          if (sel === ".skip-to-main") return skipEl;
+          if (sel === "header .logo") return logoImg;
+          if (sel === "header .button-menu img") return menuImg;
+          if (sel === 'label[for="language-select"]') return pickerLabelEl;
+          return null;
+        },
+        querySelectorAll(sel) {
+          if (sel === "template.lang-layout-template") return [arTemplateEl];
+          return [];
+        },
+      },
+    };
+
+    // 1. Boot language-picker.js BEFORE script.js registers window.REPORT_UI:
+    //    ?lang=ar should swap DOM & PAYLOAD immediately without needing remount.
+    vm.runInNewContext(pickerSrc, sandbox);
+    assert.equal(htmlAttrs.get("lang"), "ar");
+    assert.equal(htmlAttrs.get("dir"), "rtl");
+    assert.equal(selectEl.value, "ar");
+    assert.equal(bodyContainer.currentContent.marker, "ar-template");
+    assert.equal(sandbox.window.PAYLOAD.code, "ar");
+    assert.equal(teardownCalls, 0);
+    assert.equal(mountCalls, 0);
+
+    // Simulate script.js mounting and rAF firing for deep-link hash scroll
+    sandbox.window.REPORT_UI = {
+      teardown() {
+        teardownCalls += 1;
+      },
+      mount() {
+        mountCalls += 1;
+      },
+    };
+    rafQueue.forEach((fn) => fn());
+    assert.equal(scrolledTarget, true);
+
+    // 2. Reject unknown / prototype keys
+    assert.equal(sandbox.window.LANGUAGE_PICKER.switchLanguage("fr"), false);
+    assert.equal(
+      sandbox.window.LANGUAGE_PICKER.switchLanguage("__proto__"),
+      false,
+    );
+
+    // 3. User switches back to "en" via #language-select (hydrated from top-level PAYLOAD)
+    selectChangeHandler({ target: { value: "en" } });
+    assert.equal(teardownCalls, 1);
+    assert.equal(mountCalls, 1);
+    assert.equal(htmlAttrs.get("lang"), "en");
+    assert.equal(htmlAttrs.get("dir"), "ltr");
+    assert.equal(sandbox.window.PAYLOAD.code, "en");
+    assert.equal(sandbox.window.PAYLOAD.title, "English Report");
+    assert.equal(bodyContainer.currentContent.marker, "en-restored");
+    assert.equal(currentHref, "https://example.org/report/index.html#topic-ar");
+  });
+});
+
 

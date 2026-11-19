@@ -26,9 +26,10 @@ In config.json, optionally add these properties
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `title` | `string` | `""` | Report title shown in the header and page title (overrides `title` in `summary.json`). |
+| `title` | `string` or `object` | `""` | Report title shown in the header and page title (overrides `title` in `summary.json`; in multilingual reports, omit or pass a language map like `{"en": "...", "es": "..."}`). |
 | `logo` | `string` | `""` | Header image file. options: `"logo.png"` or `"logo.svg"`. |
 | `translations` | `string` | `""` | Optional filename in `input/` for UI translations (e.g., `"translations.json"` or `"es-ES.json"`). Defaults to `input/translations.json` if present. |
+| `languages` | `array` | `[]` | Optional list of language codes (e.g., `["en", "es"]`) to build a multilingual report with a header language picker. See [Multilingual Reports](#multilingual-reports-optional). |
 | `overview_chart` | `string` | `"toggle"` | Overview chart display mode. Options: `"toggle"`, `"topics"`, or `"opinions"`. |
 | `number_of_top_opinions` | `number` | `10` | The number of items to show in the opinions overview chart. |
 | `number_of_sample_quotes` | `number` | `4` | The number of quote previews to display for each opinion. |
@@ -126,6 +127,35 @@ To translate your report:
 > **Right-to-Left (RTL) Languages:**
 > For languages written right-to-left (such as Arabic, Persian, or Hebrew), simply set `"direction": "rtl"` and the corresponding `locale` (e.g. `"fa-IR"` or `"ar-EG"`). The document layout, font stacks, chart tooltips, and interactive controls will automatically align to RTL.
 
+### Multilingual Reports (Optional)
+*(Skip this section if your report is in a single language—single-language reports keep files directly in `input/` as shown in Quick start.)*
+
+To publish a single report with an interactive language picker in the header (works in both `static` and single-file `inline` modes):
+
+1. Place each language's data files in a matching `input/<code>/` subfolder using the standard filenames, keeping shared `config.json` and `logo.*` at the root of `input/`:
+   ```text
+   input/
+     config.json
+     logo.svg
+     en/
+       opinions.csv
+       summary.json
+       propositions.csv      # optional
+     es/
+       opinions.csv
+       summary.json
+       propositions.csv      # optional
+       translations.json     # UI strings for Spanish
+   ```
+2. Add `"languages"` to `input/config.json` (the first entry is the default language shown on load):
+   ```json
+   {
+     "logo": "logo.svg",
+     "languages": ["en", "es"]
+   }
+   ```
+   Picker labels default to each language's native name (e.g. `English`, `Español`, `العربية`). To customize a label or per-language settings (`title`, `excluded_topics`, `excluded_opinions`, `demographic_value_order`), use an object entry such as `{"code": "es", "label": "Español (MX)"}` or add an optional `input/<code>/config.json`.
+
 ---
 
 ## Development guide
@@ -138,9 +168,11 @@ If you are a developer looking to modify the report or build process, here is th
 *   **`src/`**: Source code for the report.
     *   `default-translations.json`: Canonical reference dictionary containing all default UI strings.
     *   `script.js`: Frontend logic and charts.
+    *   `language-picker.js`: Conditional frontend language switcher (included only in multilingual builds).
     *   `style.css`: Visual styling.
     *   `index.mustache`: HTML template used during the build.
 *   **`data.js`**: The ETL (Extract, Transform, Load) script. It converts the flat CSV into a hierarchical JSON structure (`Topic -> Opinions -> Quotes`).
+*   **`multilingual.js`**: Optional multilingual configuration, input staging, and multi-pass ETL helpers.
 *   **`build.js`**: The orchestration script. It handles file cleaning, data processing, templating, and asset copying.
 
 ### Key Commands
