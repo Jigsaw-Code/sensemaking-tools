@@ -96,12 +96,14 @@ echo "========================================================"
 echo "Step 2: Running Evaluations using $BASELINE_CSV"
 echo "========================================================"
 
-# These metrics both work with categorized_with_other_filtered.csv output
+# These metrics all work with categorized_with_other_filtered.csv output
 # from categorization_runner.
 # TODO: add all metrics
 METRICS=(
   "opinion_quality"
   "opinion_categorization"
+  "topic_centroid_silhouette"
+  "opinion_centroid_silhouette"
 )
 
 # Run each metric using src.evals.evals

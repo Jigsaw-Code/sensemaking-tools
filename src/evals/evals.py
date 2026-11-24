@@ -26,14 +26,18 @@ python3 -m src.evals.evals \
 
 import argparse
 import asyncio
+import dataclasses
 import logging
 import os
+import pathlib
 import sys
 
 import pandas as pd
-from src.models import genai_model
+from src.evals import clustering_evals
+from src.evals import embeddings_lib
 from src.evals import eval_metrics
 from src.evals import eval_runner
+from src.models import genai_model
 
 _AVAILABLE_METRICS = {
     "quote_extraction": eval_metrics.QUOTE_EXTRACTION_METRICS,
@@ -45,6 +49,80 @@ _AVAILABLE_METRICS = {
     "other_opinion": eval_metrics.OTHER_OPINION_METRICS,
     "agreement_metric": eval_metrics.AGREEMENT_METRICS,
 }
+
+_CLUSTERING_METRICS: dict[str, clustering_evals.SilhouetteConfig] = {
+    "topic_centroid_silhouette": clustering_evals.SilhouetteConfig(
+        text_col="quote",
+        cluster_col="topic",
+        method=clustering_evals.SilhouetteMethod.CENTROID,
+    ),
+    "topic_label_silhouette": clustering_evals.SilhouetteConfig(
+        text_col="quote",
+        cluster_col="topic",
+        method=clustering_evals.SilhouetteMethod.LABEL,
+    ),
+    "opinion_centroid_silhouette": clustering_evals.SilhouetteConfig(
+        text_col="quote",
+        cluster_col="opinion",
+        group_by_col="topic",
+        method=clustering_evals.SilhouetteMethod.CENTROID,
+    ),
+    "opinion_label_silhouette": clustering_evals.SilhouetteConfig(
+        text_col="quote",
+        cluster_col="opinion",
+        group_by_col="topic",
+        method=clustering_evals.SilhouetteMethod.LABEL,
+    ),
+}
+
+
+def run_clustering_metric(
+    baseline_data: pd.DataFrame,
+    metric_name: str,
+    output_dir: str | pathlib.Path,
+    *,
+    client: embeddings_lib.EmbeddingsClient,
+    exclude_other: bool = False,
+) -> clustering_evals.SilhouetteEvalResult:
+  """Runs a registered clustering silhouette metric and writes eval outputs.
+
+  Args:
+    baseline_data: Categorization DataFrame to evaluate.
+    metric_name: Registered metric name in `_CLUSTERING_METRICS`.
+    output_dir: Output directory for `summary_metrics.csv`, `metrics.csv`, and
+      `clustering_summary.json`.
+    client: Embeddings client used to compute text and label embeddings.
+    exclude_other: Whether to exclude rows whose cluster label is `'Other'`.
+
+  Returns:
+    The computed `SilhouetteEvalResult`.
+
+  Raises:
+    ValueError: If `metric_name` is not registered in `_CLUSTERING_METRICS`.
+  """
+  base_config = _CLUSTERING_METRICS.get(metric_name)
+  if base_config is None:
+    raise ValueError(
+        f"Unknown clustering metric {metric_name!r}. Available clustering"
+        f" metrics: {list(_CLUSTERING_METRICS.keys())}."
+    )
+  config = dataclasses.replace(base_config, exclude_other=exclude_other)
+  result = clustering_evals.evaluate_clustering(
+      baseline_data, client=client, config=config
+  )
+  clustering_evals.write_clustering_eval_outputs(result, output_dir)
+  logging.info(
+      "Clustering evaluation '%s' completed. Sample mean silhouette: %.4f,"
+      " cluster mean silhouette: %.4f (samples=%d, clusters=%d,"
+      " excluded_other=%d).",
+      metric_name,
+      result.sample_mean_silhouette,
+      result.cluster_mean_silhouette,
+      result.num_samples,
+      result.num_clusters,
+      result.excluded_other_count,
+  )
+  return result
 
 
 async def main(args):
@@ -61,17 +139,43 @@ async def main(args):
     )
     return
 
+  if args.metric_name in _CLUSTERING_METRICS:
+    if args.candidate_csv is not None:
+      logging.error(
+          "Pairwise evaluation is not supported for clustering metrics."
+      )
+      return
+    baseline_data = pd.read_csv(
+        args.baseline_csv, keep_default_na=False, na_values=[""]
+    )
+    with embeddings_lib.GenaiEmbeddingsClient(
+        api_key=gemini_api_key,
+        model_name=args.embedding_model_name,
+        cache_path=args.embedding_cache_path,
+    ) as client:
+      run_clustering_metric(
+          baseline_data,
+          args.metric_name,
+          args.output_dir,
+          client=client,
+          exclude_other=args.exclude_other,
+      )
+    return
+
+  selected_metric = _AVAILABLE_METRICS.get(args.metric_name)
+  if not selected_metric:
+    all_metrics = list(_AVAILABLE_METRICS.keys()) + list(
+        _CLUSTERING_METRICS.keys()
+    )
+    raise ValueError(
+        f"Unknown metric name: '{args.metric_name}'. Available metrics are:"
+        f" {all_metrics}"
+    )
+
   # Initialize GenaiModel
   model = genai_model.GenaiModel(
       model_name=args.model_name, gemini_api_key=gemini_api_key
   )
-
-  selected_metric = _AVAILABLE_METRICS.get(args.metric_name)
-  if not selected_metric:
-    raise ValueError(
-        f"Unknown metric name: '{args.metric_name}'. Available metrics are:"
-        f" {list(_AVAILABLE_METRICS.keys())}"
-    )
 
   baseline_data = pd.read_csv(args.baseline_csv)
   is_pairwise_comparison = args.candidate_csv is not None
@@ -206,19 +310,36 @@ def get_args():
       default="gemini-3.5-flash",
       help="GenAI model name (e.g., gemini-3.5-flash).",
   )
+  all_metrics = list(_AVAILABLE_METRICS.keys()) + list(
+      _CLUSTERING_METRICS.keys()
+  )
   parser.add_argument(
       "--metric_name",
       type=str,
       required=True,  # Enforce metric name
-      help=(
-          "Name of the evaluation metric to use. Available:"
-          f" {list(_AVAILABLE_METRICS.keys())}."
-      ),
+      help=f"Name of the evaluation metric to use. Available: {all_metrics}.",
   )
   parser.add_argument(
       "--gemini_api_key",
       type=str,
       help="Google GenAI API Key.",
+  )
+  parser.add_argument(
+      "--embedding_model_name",
+      type=str,
+      default=embeddings_lib.DEFAULT_EMBEDDING_MODEL,
+      help="Embedding model name used by clustering silhouette metrics.",
+  )
+  parser.add_argument(
+      "--embedding_cache_path",
+      type=str,
+      default=None,
+      help="Optional SQLite cache path for clustering metric embeddings.",
+  )
+  parser.add_argument(
+      "--exclude_other",
+      action="store_true",
+      help="Exclude 'Other' clusters from clustering silhouette metrics.",
   )
 
   return parser.parse_args()
