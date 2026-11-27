@@ -166,25 +166,42 @@ def format_output_language_instruction(output_language: str) -> str:
 
 
 def get_additional_context(
-    args: argparse.Namespace, default_context: Optional[str] = None
+    args: argparse.Namespace,
+    default_context: Optional[str] = None,
+    *,
+    flag_name: str = "additional_context",
+    include_output_language: bool = True,
 ) -> Optional[str]:
-  """Extracts additional context from argparse arguments and appends output language instructions if specified.
+  """Extracts additional context from argparse arguments.
+
+  Optionally appends output language instructions when
+  ``include_output_language`` is True.
 
   Args:
     args: Parsed command-line arguments.
-    default_context: Default context string if neither --additional_context nor
-      --additional_context_file is provided.
+    default_context: Default context string if neither ``--<flag_name>`` nor
+      ``--<flag_name>_file`` is provided.
+    flag_name: Base attribute/CLI flag name (default ``"additional_context"``).
+      Reads ``args.<flag_name>`` and ``args.<flag_name>_file``.
+    include_output_language: Whether to append ``--output_language`` /
+      ``OUTPUT_LANGUAGE`` instructions to the returned context. Set to False for
+      prompts (such as simulated juries) where forcing an output language is
+      undesirable.
 
   Returns:
-    The combined additional context string, or None if no context or output
-    language is specified.
+    The combined additional context string, or None if no context (or enabled
+    output language) is specified.
+
+  Raises:
+    ValueError: If both ``--<flag_name>`` and ``--<flag_name>_file`` are set.
   """
-  additional_context = getattr(args, "additional_context", None)
-  additional_context_file = getattr(args, "additional_context_file", None)
+  file_flag_name = f"{flag_name}_file"
+  additional_context = getattr(args, flag_name, None)
+  additional_context_file = getattr(args, file_flag_name, None)
 
   if additional_context and additional_context_file:
     raise ValueError(
-        "Cannot specify both --additional_context and --additional_context_file"
+        f"Cannot specify both --{flag_name} and --{file_flag_name}"
     )
 
   if additional_context_file:
@@ -194,18 +211,19 @@ def get_additional_context(
   if not additional_context and default_context:
     additional_context = default_context
 
-  raw_output_language = getattr(args, "output_language", None)
-  if not isinstance(raw_output_language, str):
-    raw_output_language = None
-  output_language = raw_output_language or os.getenv("OUTPUT_LANGUAGE")
-  if output_language and output_language.strip():
-    lang_instruction = format_output_language_instruction(
-        output_language.strip()
-    )
-    if additional_context:
-      additional_context = f"{additional_context}\n\n{lang_instruction}"
-    else:
-      additional_context = lang_instruction
+  if include_output_language:
+    raw_output_language = getattr(args, "output_language", None)
+    if not isinstance(raw_output_language, str):
+      raw_output_language = None
+    output_language = raw_output_language or os.getenv("OUTPUT_LANGUAGE")
+    if output_language and output_language.strip():
+      lang_instruction = format_output_language_instruction(
+          output_language.strip()
+      )
+      if additional_context:
+        additional_context = f"{additional_context}\n\n{lang_instruction}"
+      else:
+        additional_context = lang_instruction
 
   return additional_context
 
@@ -213,32 +231,46 @@ def get_additional_context(
 def add_additional_context_args(
     parser: argparse.ArgumentParser,
     help_str: str = "Optional additional context to be added to the prompt.",
+    *,
+    flag_name: str = "additional_context",
+    file_help_str: Optional[str] = None,
+    include_output_language: bool = True,
 ) -> None:
-  """Adds standard flags for additional context and output language to an argparse parser.
+  """Adds flags for additional context and optionally output language.
 
   Args:
       parser: The ArgumentParser instance to add arguments to.
-      help_str: The help string for the --additional_context argument.
+      help_str: The help string for the ``--<flag_name>`` argument.
+      flag_name: Base CLI flag name (default ``"additional_context"``).
+        Registers ``--<flag_name>`` and ``--<flag_name>_file``.
+      file_help_str: Optional help string for ``--<flag_name>_file``.
+      include_output_language: Whether to register ``--output_language``. Set to
+        False for prompts (such as simulated juries) where output language
+        instructions should not be injected.
   """
   parser.add_argument(
-      "--additional_context",
+      f"--{flag_name}",
       type=str,
       help=help_str,
   )
   parser.add_argument(
-      "--additional_context_file",
-      type=str,
-      help="Path to a file containing additional context.",
-  )
-  parser.add_argument(
-      "--output_language",
+      f"--{flag_name}_file",
       type=str,
       help=(
-          "Language for generated human-facing outputs (e.g., 'Spanish',"
-          " 'French'). If not provided, falls back to the OUTPUT_LANGUAGE"
-          " environment variable."
+          file_help_str
+          or f"Path to a file containing {flag_name.replace('_', ' ')}."
       ),
   )
+  if include_output_language:
+    parser.add_argument(
+        "--output_language",
+        type=str,
+        help=(
+            "Language for generated human-facing outputs (e.g., 'Spanish',"
+            " 'French'). If not provided, falls back to the OUTPUT_LANGUAGE"
+            " environment variable."
+        ),
+    )
 
 
 def write_dicts_to_csv(

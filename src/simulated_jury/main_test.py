@@ -74,6 +74,34 @@ class ArgParsingAndConfigTest(unittest.TestCase):
     self.assertTrue(config.percent)
     self.assertFalse(main.SimulatedJuryConfig().include_segment_rates)
 
+  def test_config_from_args_excludes_output_language(self):
+    parser = main.build_arg_parser()
+    with self.assertRaises(SystemExit):
+      parser.parse_args([
+          "--participants_csv",
+          "participants.csv",
+          "--statements_csv",
+          "statements.csv",
+          "--output_csv",
+          "output.csv",
+          "--output_language",
+          "Spanish",
+      ])
+
+    args = parser.parse_args([
+        "--participants_csv",
+        "participants.csv",
+        "--statements_csv",
+        "statements.csv",
+        "--output_csv",
+        "output.csv",
+        "--additional_context",
+        "City budget framing.",
+    ])
+    with mock.patch.dict(os.environ, {"OUTPUT_LANGUAGE": "Spanish"}):
+      config = main.config_from_args(args)
+    self.assertEqual(config.additional_context, "City budget framing.")
+
 
 class RunAnalysisTest(unittest.IsolatedAsyncioTestCase):
   """Tests `main.run_analysis` and `main.run_from_csv` with `FakeBaseModel`."""

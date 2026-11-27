@@ -955,6 +955,160 @@ class WorldModelBuilderTest(unittest.TestCase):
       self.assertEqual(row["propositions"]["proposition"].tolist(), [opinion])
       self.assertEqual(row["r1_df"]["topic"].unique().tolist(), [topic])
 
+  @mock.patch("src.propositions.proposition_generator.model_factory.get_model")
+  @mock.patch("src.propositions.world_model_util.save_dataframe_to_pickle")
+  @mock.patch("src.propositions.world_model_util.save_propositions_as_csv")
+  @mock.patch("src.propositions.world_model_util.read_csv_to_dataframe")
+  @mock.patch(
+      "src.propositions.input_csv_validation.is_r1_df_missing_required_column",
+      return_value=None,
+  )
+  def test_main_uses_env_api_key_and_max_concurrent_calls(
+      self,
+      mock_is_r1_valid,
+      mock_read_csv,
+      mock_save_csv,
+      mock_save_pickle,
+      mock_get_model,
+  ):
+    """Tests env GEMINI_API_KEY fallback and --max_concurrent_calls."""
+    del mock_is_r1_valid, mock_save_csv, mock_save_pickle
+    mock_read_csv.return_value = self.df_r1
+    mock_model_instance = mock.MagicMock()
+    mock_model_instance.estimate_token_count_needed.return_value = 50
+    mock_model_instance.process_prompts_concurrently = mock.AsyncMock(
+        return_value=(
+            pd.DataFrame({
+                "topic": ["Topic A"],
+                "opinion": ["Opinion 1"],
+                "propositions": [pd.DataFrame({"proposition": ["P1"]})],
+                "total_token_used": [10],
+                "prompt_token_count": [8],
+                "candidates_token_count": [2],
+                "tool_use_prompt_token_count": [0],
+                "thoughts_token_count": [0],
+            }),
+            pd.DataFrame({"combined_tokens": [50]}),
+            0.0,
+            1.0,
+        )
+    )
+    mock_get_model.return_value = mock_model_instance
+
+    test_args = [
+        "proposition_generator.py",
+        "--r1_input_file",
+        self.r1_file,
+        "--output_dir",
+        self.output_dir,
+        "--max_concurrent_calls",
+        "2",
+    ]
+    with mock.patch.dict(
+        os.environ,
+        {"GEMINI_API_KEY": "env_key", "MODEL_ENDPOINT_TYPE": "google_genai"},
+        clear=False,
+    ), mock.patch.object(sys, "argv", test_args):
+      asyncio.run(proposition_generator.main())
+
+    mock_get_model.assert_called_once_with(
+        gemini_api_key="env_key", model_name="gemini-3.5-flash"
+    )
+    self.assertEqual(
+        mock_model_instance.process_prompts_concurrently.call_args.args[2], 2
+    )
+
+  @mock.patch("src.propositions.proposition_generator.model_factory.get_model")
+  @mock.patch("src.propositions.world_model_util.save_dataframe_to_pickle")
+  @mock.patch("src.propositions.world_model_util.save_propositions_as_csv")
+  @mock.patch("src.propositions.world_model_util.read_csv_to_dataframe")
+  @mock.patch(
+      "src.propositions.input_csv_validation.is_r1_df_missing_required_column",
+      return_value=None,
+  )
+  def test_main_allows_missing_api_key_for_openai_compatible_endpoint(
+      self,
+      mock_is_r1_valid,
+      mock_read_csv,
+      mock_save_csv,
+      mock_save_pickle,
+      mock_get_model,
+  ):
+    """Tests open-model endpoints run without GEMINI_API_KEY."""
+    del mock_is_r1_valid, mock_save_csv, mock_save_pickle
+    mock_read_csv.return_value = self.df_r1
+    mock_model_instance = mock.MagicMock()
+    mock_model_instance.estimate_token_count_needed.return_value = 50
+    mock_model_instance.process_prompts_concurrently = mock.AsyncMock(
+        return_value=(
+            pd.DataFrame({
+                "topic": ["Topic A"],
+                "opinion": ["Opinion 1"],
+                "propositions": [pd.DataFrame({"proposition": ["P1"]})],
+                "total_token_used": [10],
+                "prompt_token_count": [8],
+                "candidates_token_count": [2],
+                "tool_use_prompt_token_count": [0],
+                "thoughts_token_count": [0],
+            }),
+            pd.DataFrame({"combined_tokens": [50]}),
+            0.0,
+            1.0,
+        )
+    )
+    mock_get_model.return_value = mock_model_instance
+
+    test_args = [
+        "proposition_generator.py",
+        "--r1_input_file",
+        self.r1_file,
+        "--output_dir",
+        self.output_dir,
+        "--model_name",
+        "gemma4:26b",
+    ]
+    env_without_key = {
+        k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"
+    }
+    env_without_key["MODEL_ENDPOINT_TYPE"] = "openai_api_compatible"
+    with mock.patch.dict(
+        os.environ, env_without_key, clear=True
+    ), mock.patch.object(sys, "argv", test_args):
+      asyncio.run(proposition_generator.main())
+
+    mock_get_model.assert_called_once_with(
+        gemini_api_key=None, model_name="gemma4:26b"
+    )
+
+  @mock.patch("src.propositions.world_model_util.read_csv_to_dataframe")
+  @mock.patch(
+      "src.propositions.input_csv_validation.is_r1_df_missing_required_column",
+      return_value=None,
+  )
+  def test_main_raises_when_google_genai_api_key_missing(
+      self, mock_is_r1_valid, mock_read_csv
+  ):
+    """Tests ValueError when GEMINI_API_KEY is missing for google_genai."""
+    del mock_is_r1_valid
+    mock_read_csv.return_value = self.df_r1
+    test_args = [
+        "proposition_generator.py",
+        "--r1_input_file",
+        self.r1_file,
+        "--output_dir",
+        self.output_dir,
+    ]
+    env_without_key = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("GEMINI_API_KEY", "MODEL_ENDPOINT_TYPE")
+    }
+    with mock.patch.dict(
+        os.environ, env_without_key, clear=True
+    ), mock.patch.object(sys, "argv", test_args):
+      with self.assertRaisesRegex(ValueError, "Gemini API key not provided"):
+        asyncio.run(proposition_generator.main())
+
 
 if __name__ == "__main__":
   unittest.main()

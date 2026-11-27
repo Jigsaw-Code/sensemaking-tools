@@ -17,6 +17,7 @@ import contextlib
 import io
 import json
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -62,12 +63,15 @@ class RunnerUtilsTest(unittest.TestCase):
             },
         ],
     }])
-    self.assertEqual(tree_str, (
-        "1. Topic 1 (2 quotes)\n"
-        "  1. Opinion 1.1 (1 quotes)\n"
-        "  2. Opinion 1.2 (1 quotes)\n\n"
-        "Total number of unique opinions: 2"
-    ))
+    self.assertEqual(
+        tree_str,
+        (
+            "1. Topic 1 (2 quotes)\n"
+            "  1. Opinion 1.1 (1 quotes)\n"
+            "  2. Opinion 1.2 (1 quotes)\n\n"
+            "Total number of unique opinions: 2"
+        ),
+    )
 
   def test_generate_and_save_topic_tree_with_duplicate_quotes(self):
     tree_str = self.run_generate_and_save_topic_tree([{
@@ -83,12 +87,15 @@ class RunnerUtilsTest(unittest.TestCase):
             },
         ],
     }])
-    self.assertEqual(tree_str, (
-        "1. Topic 1 (2 quotes)\n"
-        "  1. Opinion 1.2 (2 quotes)\n"
-        "  2. Opinion 1.1 (1 quotes)\n\n"
-        "Total number of unique opinions: 2"
-    ))
+    self.assertEqual(
+        tree_str,
+        (
+            "1. Topic 1 (2 quotes)\n"
+            "  1. Opinion 1.2 (2 quotes)\n"
+            "  2. Opinion 1.1 (1 quotes)\n\n"
+            "Total number of unique opinions: 2"
+        ),
+    )
 
 
 class MaxConcurrentCallsArgTest(unittest.TestCase):
@@ -173,6 +180,81 @@ class AdditionalContextAndOutputLanguageTest(unittest.TestCase):
       context = runner_utils.get_additional_context(args)
     self.assertIn("German", context)
     self.assertNotIn("Portuguese", context)
+
+  def test_custom_flag_name_without_output_language(self):
+    parser = argparse.ArgumentParser()
+    runner_utils.add_additional_context_args(parser)
+    runner_utils.add_additional_context_args(
+        parser,
+        help_str="Jury context.",
+        flag_name="additional_jury_context",
+        include_output_language=False,
+    )
+    args = parser.parse_args([
+        "--additional_context",
+        "Generation instructions",
+        "--additional_jury_context",
+        "Participant framing",
+        "--output_language",
+        "Spanish",
+    ])
+    with patch.dict(os.environ, {"OUTPUT_LANGUAGE": "French"}, clear=True):
+      gen_ctx = runner_utils.get_additional_context(args)
+      jury_ctx = runner_utils.get_additional_context(
+          args,
+          flag_name="additional_jury_context",
+          include_output_language=False,
+      )
+    self.assertIn("Generation instructions", gen_ctx)
+    self.assertIn("Spanish", gen_ctx)
+    self.assertEqual(jury_ctx, "Participant framing")
+
+  def test_custom_flag_name_reads_file_and_rejects_both(self):
+    parser = argparse.ArgumentParser()
+    runner_utils.add_additional_context_args(
+        parser,
+        flag_name="additional_jury_context",
+        include_output_language=False,
+    )
+    # --output_language should not be registered when include_output_language=False.
+    with contextlib.redirect_stderr(io.StringIO()):
+      with self.assertRaises(SystemExit):
+        parser.parse_args(["--output_language", "Spanish"])
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      ctx_path = os.path.join(tmp_dir, "jury_ctx.txt")
+      with open(ctx_path, "w", encoding="utf-8") as f:
+        f.write("  City budget deliberation context.  \n")
+
+      args_file = parser.parse_args(
+          ["--additional_jury_context_file", ctx_path]
+      )
+      with patch.dict(os.environ, {"OUTPUT_LANGUAGE": "Spanish"}, clear=True):
+        self.assertEqual(
+            runner_utils.get_additional_context(
+                args_file,
+                flag_name="additional_jury_context",
+                include_output_language=False,
+            ),
+            "City budget deliberation context.",
+        )
+
+      args_both = parser.parse_args([
+          "--additional_jury_context",
+          "Inline context",
+          "--additional_jury_context_file",
+          ctx_path,
+      ])
+      with self.assertRaisesRegex(
+          ValueError,
+          "Cannot specify both --additional_jury_context and"
+          " --additional_jury_context_file",
+      ):
+        runner_utils.get_additional_context(
+            args_both,
+            flag_name="additional_jury_context",
+            include_output_language=False,
+        )
 
 
 if __name__ == "__main__":

@@ -83,7 +83,9 @@ class PropositionRefinementMainTest(unittest.TestCase):
     self.assertEqual(len(jury_pool), 5)  # 5 unique rids
     self.assertIn("data", jury_pool.columns)
     # Check that the outer merge worked by finding a row that only existed in R1
-    self.assertTrue(jury_pool[jury_pool["participant_id"] == "r2"]["data"].isnull().all())
+    self.assertTrue(
+        jury_pool[jury_pool["participant_id"] == "r2"]["data"].isnull().all()
+    )
 
   @patch(
       "src.proposition_refinement.main.simulated_jury.run_simulated_jury",
@@ -249,7 +251,10 @@ class PropositionRefinementMainTest(unittest.TestCase):
 
     # Assertions
     mock_combine_props.assert_called_once_with(
-        {"T1": ["p1"]}, model=unittest.mock.ANY, additional_context=None
+        {"T1": ["p1"]},
+        model=unittest.mock.ANY,
+        additional_context=None,
+        num_combinations=30,
     )
     self.assertIn("nuanced_propositions", result_wm)
     self.assertEqual(
@@ -261,9 +266,10 @@ class PropositionRefinementMainTest(unittest.TestCase):
       new_callable=AsyncMock,
   )
   def test_generate_nuanced_propositions_with_context(self, mock_combine_props):
-    """Tests that additional context is passed to combine_propositions."""
+    """Tests that additional context and num_nuanced_combinations are forwarded."""
     # Setup
     self.mock_args.additional_context = "test context"
+    self.mock_args.num_nuanced_combinations = 8
     topic_level_df = pd.DataFrame({
         "topic": ["T1"],
         "propositions": [
@@ -288,6 +294,7 @@ class PropositionRefinementMainTest(unittest.TestCase):
         {"T1": ["p1"]},
         model=unittest.mock.ANY,
         additional_context="test context",
+        num_combinations=8,
     )
 
   @patch(
@@ -587,7 +594,9 @@ class PropositionRefinementMainTest(unittest.TestCase):
     handling both fractional (0.0 < n < 1.0) and integer (n > 1.0) values.
     """
     # Setup valid mock data.
-    large_jury_pool = pd.DataFrame({"participant_id": [f"r{i}" for i in range(100)]})
+    large_jury_pool = pd.DataFrame(
+        {"participant_id": [f"r{i}" for i in range(100)]}
+    )
 
     # Configure default mock arguments.
     self.mock_args.input_pkl = "dummy.pkl"
@@ -861,6 +870,163 @@ class PropositionRefinementMainTest(unittest.TestCase):
       with self.assertRaisesRegex(ValueError, "nonexistent_segment"):
         asyncio.run(proposition_refinement_main.main())
       mock_stage_1.assert_not_called()
+
+  def test_build_arg_parser_defaults_and_validation(self):
+    """Tests new CLI flags and updated simulated jury model default."""
+    parser = proposition_refinement_main.build_arg_parser()
+    parsed = parser.parse_args(
+        ["--input_pkl", "in.pkl", "--output_pkl", "out.pkl"]
+    )
+    self.assertEqual(parsed.num_nuanced_combinations, 30)
+    self.assertEqual(parsed.num_nuanced_propositions, 10)
+    self.assertEqual(parsed.simulated_jury_model_name, "gemini-3.5-flash-lite")
+    self.assertIsNone(parsed.max_concurrent_calls)
+
+    parsed_custom = parser.parse_args([
+        "--input_pkl",
+        "in.pkl",
+        "--output_pkl",
+        "out.pkl",
+        "--num_nuanced_combinations",
+        "8",
+        "-c",
+        "4",
+        "--additional_context",
+        "Style guidance",
+        "--additional_jury_context",
+        "Participant framing",
+        "--output_language",
+        "Spanish",
+    ])
+    self.assertEqual(parsed_custom.num_nuanced_combinations, 8)
+    self.assertEqual(parsed_custom.max_concurrent_calls, 4)
+    self.assertEqual(parsed_custom.additional_context, "Style guidance")
+    self.assertEqual(
+        parsed_custom.additional_jury_context, "Participant framing"
+    )
+    self.assertEqual(parsed_custom.output_language, "Spanish")
+
+    with self.assertRaises(SystemExit):
+      parser.parse_args([
+          "--input_pkl",
+          "in.pkl",
+          "--output_pkl",
+          "out.pkl",
+          "--num_nuanced_combinations",
+          "0",
+      ])
+
+  @patch(
+      "src.proposition_refinement.main.nuanced_propositions.combine_propositions",
+      new_callable=AsyncMock,
+  )
+  @patch(
+      "src.proposition_refinement.main.simulated_jury.run_simulated_jury",
+      new_callable=AsyncMock,
+  )
+  def test_jury_stages_forward_jury_context_only_and_concurrency(
+      self, mock_run_jury, mock_combine_props
+  ):
+    """Tests jury stages use additional_jury_context, not generation context."""
+    self.mock_args.additional_context = "Generation style context"
+    self.mock_args.additional_jury_context = "Participant deliberation context"
+    self.mock_args.max_concurrent_calls = 4
+    self.mock_args.approval_batch_size = 15
+    mock_run_jury.return_value = (
+        pd.DataFrame({
+            "data_row": [{"participant_id": "r1"}],
+            "result": [{"T1O1_P1": True}],
+        }),
+        {},
+    )
+    mock_combine_props.return_value = (
+        pd.DataFrame({"result": [["Nuanced P1"]]}),
+        pd.DataFrame(),
+        0.0,
+        1.0,
+    )
+    world_model = {
+        "world_model": self.sample_by_opinion_df.copy(),
+        "topic_level_results": pd.DataFrame([{
+            "topic": "T1",
+            "propositions": pd.DataFrame(
+                {"proposition": ["T1O1_P1"], "selected": [True]}
+            ),
+        }]),
+        "simulated_jury_stats": [],
+    }
+
+    world_model = asyncio.run(
+        proposition_refinement_main.run_initial_approval_jury(
+            world_model, self.mock_args, pd.DataFrame(), MagicMock()
+        )
+    )
+    world_model = asyncio.run(
+        proposition_refinement_main.generate_nuanced_propositions(
+            world_model, self.mock_args, MagicMock()
+        )
+    )
+    world_model = asyncio.run(
+        proposition_refinement_main.run_nuanced_approval_jury(
+            world_model, self.mock_args, pd.DataFrame(), MagicMock()
+        )
+    )
+    asyncio.run(
+        proposition_refinement_main.run_nuanced_ranking_jury(
+            world_model, self.mock_args, pd.DataFrame(), MagicMock()
+        )
+    )
+
+    self.assertEqual(mock_run_jury.call_count, 3)
+    for call in mock_run_jury.call_args_list:
+      self.assertEqual(
+          call.kwargs["additional_context"], "Participant deliberation context"
+      )
+      self.assertEqual(call.kwargs["max_concurrent_calls"], 4)
+
+    mock_combine_props.assert_called_once()
+    self.assertEqual(
+        mock_combine_props.call_args.kwargs["additional_context"],
+        "Generation style context",
+    )
+
+  def test_main_decouples_output_language_from_jury_context(self):
+    """Tests main() applies output_language only to generation context."""
+    parser = proposition_refinement_main.build_arg_parser()
+    parsed_args = parser.parse_args([
+        "--input_pkl",
+        "dummy.pkl",
+        "--output_pkl",
+        "out.pkl",
+        "--gemini_api_key",
+        "dummy_key",
+        "--additional_context",
+        "Generation style guidance",
+        "--additional_jury_context",
+        "Participant framing",
+        "--output_language",
+        "Spanish",
+    ])
+    jury_pool = pd.DataFrame({"participant_id": ["r1"]})
+    with patch.dict(
+        os.environ, {"OUTPUT_LANGUAGE": "French"}, clear=False
+    ), patch(
+        "argparse.ArgumentParser.parse_args", return_value=parsed_args
+    ), patch(
+        "src.proposition_refinement.main.pickle.load",
+        return_value=self.sample_world_model,
+    ), patch(
+        "src.proposition_refinement.main.model_factory.get_model",
+        return_value=MagicMock(),
+    ), patch(
+        "src.proposition_refinement.main.get_jury_pool",
+        return_value=(jury_pool, self.sample_world_model),
+    ), self.mock_pipeline_stages():
+      asyncio.run(proposition_refinement_main.main())
+
+    self.assertIn("Generation style guidance", parsed_args.additional_context)
+    self.assertIn("Spanish", parsed_args.additional_context)
+    self.assertEqual(parsed_args.additional_jury_context, "Participant framing")
 
 
 if __name__ == "__main__":

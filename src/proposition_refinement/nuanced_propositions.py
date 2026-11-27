@@ -1,18 +1,33 @@
-"""
-Library for combining propositions from different topics to find common ground.
-"""
+"""Library for combining propositions from different topics to find common ground."""
 
-import os
 import re
+
 from src.models import base_model
+
+DEFAULT_NUM_COMBINATIONS = 30
 
 
 def generate_combination_prompt(
     propositions_by_topic: dict[str, list[str]],
-    num_combinations: int = 30,
+    num_combinations: int = DEFAULT_NUM_COMBINATIONS,
     additional_context: str | None = None,
 ) -> str:
-  """Generates a prompt for combining propositions from different topics."""
+  """Generates a prompt for combining propositions from different topics.
+
+  Args:
+    propositions_by_topic: Mapping from topic name to its selected propositions.
+    num_combinations: Number of synthesized candidate propositions to request.
+    additional_context: Optional background framing wrapped in
+      ``<additionalContext>`` tags.
+
+  Returns:
+    Formatted prompt string for the generative model.
+
+  Raises:
+    ValueError: If ``num_combinations`` is less than 1.
+  """
+  if num_combinations < 1:
+    raise ValueError(f"num_combinations must be >= 1, got {num_combinations}.")
   prompt = f"""You are an expert in political science and public deliberation. Your task is to synthesize new, concise, and compelling propositions that reflect points common ground between different perspectives.
 
 Below are a series of propositions, grouped by topic, that emerged from an AI faciliated discussion amongst a large group of participants. These propositions have been identified as being particularly likely to serve as points of common ground emerging from the discussion.
@@ -66,10 +81,23 @@ async def combine_propositions(
     propositions_by_topic: dict[str, list[str]],
     model: base_model.BaseModel,
     additional_context: str | None = None,
+    num_combinations: int = DEFAULT_NUM_COMBINATIONS,
 ):
-  """Combines propositions from different topics to find common ground."""
+  """Combines propositions from different topics to find common ground.
+
+  Args:
+    propositions_by_topic: Mapping from topic name to its selected propositions.
+    model: Generative ``BaseModel`` instance used to synthesize combinations.
+    additional_context: Optional background context passed into the prompt.
+    num_combinations: Number of synthesized candidate propositions to generate.
+
+  Returns:
+    Tuple returned by ``model.process_prompts_concurrently``.
+  """
   prompt = generate_combination_prompt(
-      propositions_by_topic, additional_context=additional_context
+      propositions_by_topic,
+      num_combinations=num_combinations,
+      additional_context=additional_context,
   )
 
   return await model.process_prompts_concurrently(

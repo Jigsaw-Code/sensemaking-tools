@@ -27,6 +27,23 @@ from src import participation
 from src import runner_utils
 from src.models import model_factory
 
+DEFAULT_SIMULATED_JURY_MODEL_NAME = "gemini-3.5-flash-lite"
+
+
+def _positive_int_arg(value: str) -> int:
+  """Argparse validator requiring a positive integer (>= 1)."""
+  try:
+    parsed = int(value)
+  except ValueError as err:
+    raise argparse.ArgumentTypeError(
+        f"invalid value {value!r}: must be an integer >= 1."
+    ) from err
+  if parsed < 1:
+    raise argparse.ArgumentTypeError(
+        f"invalid value {value!r}: must be an integer >= 1."
+    )
+  return parsed
+
 
 def pipeline_stage(name=None, check_fn=None):
   """
@@ -248,7 +265,11 @@ def _create_all_participant_data(
 
   # 3. Merge into the final DataFrame
   merged_df = pd.merge(
-      full_r1_df, full_r2_df, on="participant_id", how="outer", suffixes=("_r1", "_r2")
+      full_r1_df,
+      full_r2_df,
+      on="participant_id",
+      how="outer",
+      suffixes=("_r1", "_r2"),
   )
   print(
       f"--- Created 'all_participant_data' with {len(merged_df)} total"
@@ -429,6 +450,8 @@ async def run_initial_approval_jury(
       model=sim_jury_model,
       topic_name="All Simple Propositions",
       batch_size=args.approval_batch_size,
+      max_concurrent_calls=getattr(args, "max_concurrent_calls", None),
+      additional_context=getattr(args, "additional_jury_context", None),
   )
   world_model["simulated_jury_stats"].append(stats_summary)
 
@@ -525,6 +548,8 @@ async def run_jury_by_opinion(world_model, args, jury_pool_df, sim_jury_model):
         model=sim_jury_model,
         topic_name=row["topic"],
         opinion_name=row["opinion"],
+        max_concurrent_calls=getattr(args, "max_concurrent_calls", None),
+        additional_context=getattr(args, "additional_jury_context", None),
     )
     world_model["simulated_jury_stats"].append(stats_summary)
 
@@ -735,6 +760,8 @@ async def run_jury_by_topic(world_model, args, jury_pool_df, sim_jury_model):
         simulated_jury.VotingMode.RANK,
         model=sim_jury_model,
         topic_name=topic,
+        max_concurrent_calls=getattr(args, "max_concurrent_calls", None),
+        additional_context=getattr(args, "additional_jury_context", None),
     )
     world_model["simulated_jury_stats"].append(stats_summary)
 
@@ -938,11 +965,17 @@ async def generate_nuanced_propositions(world_model, args, nuanced_props_model):
       reconstructed_top_props[row["topic"]] = selected_props
   top_propositions_by_topic = reconstructed_top_props
 
+  num_combinations = getattr(
+      args,
+      "num_nuanced_combinations",
+      nuanced_propositions.DEFAULT_NUM_COMBINATIONS,
+  )
   generated_nuanced_propositions_df, _, _, _ = (
       await nuanced_propositions.combine_propositions(
           top_propositions_by_topic,
           model=nuanced_props_model,
           additional_context=args.additional_context,
+          num_combinations=num_combinations,
       )
   )
   world_model["nuanced_propositions"] = generated_nuanced_propositions_df
@@ -992,6 +1025,8 @@ async def run_nuanced_approval_jury(
             model=sim_jury_model,
             topic_name="Nuanced Propositions",
             batch_size=args.approval_batch_size,
+            max_concurrent_calls=getattr(args, "max_concurrent_calls", None),
+            additional_context=getattr(args, "additional_jury_context", None),
         )
     )
     world_model["simulated_jury_stats"].append(stats_summary)
@@ -1027,6 +1062,8 @@ async def run_nuanced_ranking_jury(
             simulated_jury.VotingMode.RANK,
             model=sim_jury_model,
             topic_name="Nuanced Propositions",
+            max_concurrent_calls=getattr(args, "max_concurrent_calls", None),
+            additional_context=getattr(args, "additional_jury_context", None),
         )
     )
     world_model["simulated_jury_stats"].append(stats_summary)
@@ -1159,8 +1196,8 @@ async def rank_nuanced_propositions(
   return world_model
 
 
-async def main():
-  start_time = time.monotonic()
+def build_arg_parser() -> argparse.ArgumentParser:
+  """Builds the command-line argument parser for proposition refinement."""
   parser = argparse.ArgumentParser(
       description="Run simulated jury on propositions from a pickle file."
   )
@@ -1215,7 +1252,7 @@ async def main():
   parser.add_argument(
       "--simulated_jury_model_name",
       type=str,
-      default="gemini-2.5-flash-lite",
+      default=DEFAULT_SIMULATED_JURY_MODEL_NAME,
       help="The name of the generative model to use for the simulated jury.",
   )
   parser.add_argument(
@@ -1228,16 +1265,49 @@ async def main():
       ),
   )
   parser.add_argument(
+      "--num_nuanced_combinations",
+      type=_positive_int_arg,
+      default=nuanced_propositions.DEFAULT_NUM_COMBINATIONS,
+      help=(
+          "Number of candidate nuanced propositions to synthesize in the"
+          " combination prompt before jury ranking (default:"
+          f" {nuanced_propositions.DEFAULT_NUM_COMBINATIONS})."
+      ),
+  )
+  parser.add_argument(
       "--num_nuanced_propositions",
       type=int,
       default=10,
-      help="Number of nuanced propositions to generate.",
+      help=(
+          "Number of top-ranked nuanced propositions to select after jury"
+          " ranking."
+      ),
+  )
+  parser.add_argument(
+      "-c",
+      "--max_concurrent_calls",
+      type=runner_utils.max_concurrent_calls_arg,
+      default=None,
+      help=(
+          "Maximum number of concurrent LLM API calls forwarded to simulated"
+          " jury runs."
+      ),
   )
   runner_utils.add_additional_context_args(
       parser,
       help_str=(
           "Additional context to provide when generating nuanced propositions."
       ),
+  )
+  runner_utils.add_additional_context_args(
+      parser,
+      help_str=(
+          "Additional participant or deliberation context to provide to"
+          " simulated jury voting prompts. Treated as privileged prompt"
+          " framing; provide only trusted author or researcher content."
+      ),
+      flag_name="additional_jury_context",
+      include_output_language=False,
   )
   bridging.add_bridging_args(parser)
   parser.add_argument(
@@ -1265,7 +1335,12 @@ async def main():
       type=str,
       help="Path to the full, processed R2 participant data CSV file.",
   )
-  args = parser.parse_args()
+  return parser
+
+
+async def main():
+  start_time = time.monotonic()
+  args = build_arg_parser().parse_args()
 
   # Configure logging
   log_level = logging.DEBUG if args.verbose else logging.INFO
@@ -1295,6 +1370,11 @@ async def main():
   )
 
   args.additional_context = runner_utils.get_additional_context(args)
+  args.additional_jury_context = runner_utils.get_additional_context(
+      args,
+      flag_name="additional_jury_context",
+      include_output_language=False,
+  )
 
   if args.verbose:
     print(f"--- Loading {args.input_pkl} ---")

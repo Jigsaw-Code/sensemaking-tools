@@ -342,6 +342,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
           " Treated as privileged prompt framing; provide only trusted author"
           " or researcher content and do not expose to untrusted public input."
       ),
+      include_output_language=False,
   )
   bridging.add_bridging_args(parser)
   parser.add_argument(
@@ -372,7 +373,9 @@ def config_from_args(args: argparse.Namespace) -> SimulatedJuryConfig:
       if args.batch_size is not None
       else args.approval_batch_size
   )
-  additional_context = runner_utils.get_additional_context(args)
+  additional_context = runner_utils.get_additional_context(
+      args, include_output_language=False
+  )
   if additional_context is not None:
     additional_context = additional_context.strip() or None
   approval_scale = (

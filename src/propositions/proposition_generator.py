@@ -314,8 +314,8 @@ def _save_sample_prompt_text(
     f.write(print_file_contents)
 
 
-async def main():
-  """Main function to run the world model builder."""
+def build_arg_parser() -> argparse.ArgumentParser:
+  """Builds the command-line argument parser for proposition generation."""
   parser = argparse.ArgumentParser(
       description="Build a world model from survey data."
   )
@@ -346,8 +346,11 @@ async def main():
   parser.add_argument(
       "--gemini_api_key",
       type=str,
-      required=True,
-      help="The Gemini API key.",
+      default=None,
+      help=(
+          "The Gemini API key. If not provided, it will be read from the"
+          " GEMINI_API_KEY environment variable."
+      ),
   )
   parser.add_argument(
       "--output_file_name",
@@ -365,6 +368,13 @@ async def main():
       help="The name of the generative model to use.",
   )
   parser.add_argument(
+      "-c",
+      "--max_concurrent_calls",
+      type=runner_utils.max_concurrent_calls_arg,
+      default=None,
+      help="Maximum number of concurrent LLM API calls.",
+  )
+  parser.add_argument(
       "--log_level",
       type=str,
       default="INFO",
@@ -379,7 +389,7 @@ async def main():
   parser.add_argument(
       "--reasoning",
       action="store_true",
-      help="Save a sample of the prompt text.",
+      help="Include reasoning for each generated proposition.",
   )
   parser.add_argument(
       "--sample_save_dir",
@@ -420,8 +430,12 @@ async def main():
       parser,
       help_str="Optional additional context to be added to the prompt.",
   )
+  return parser
 
-  args = parser.parse_args()
+
+async def main():
+  """Main function to run the world model builder."""
+  args = build_arg_parser().parse_args()
 
   logging.basicConfig(
       level=args.log_level.upper(),
@@ -504,8 +518,17 @@ async def main():
     llm_response_stats = pd.DataFrame([{"combined_tokens": 0}])
 
   else:
+    gemini_api_key = args.gemini_api_key or os.environ.get("GEMINI_API_KEY")
+    if (
+        os.environ.get("MODEL_ENDPOINT_TYPE", "google_genai") == "google_genai"
+        and not gemini_api_key
+    ):
+      raise ValueError(
+          "Gemini API key not provided. Please set the GEMINI_API_KEY"
+          " environment variable or use the --gemini_api_key argument."
+      )
     model = model_factory.get_model(
-        gemini_api_key=args.gemini_api_key, model_name=args.model_name
+        gemini_api_key=gemini_api_key, model_name=args.model_name
     )
 
     all_prompts = []
@@ -515,10 +538,12 @@ async def main():
           opinion_list=split_dfs["opinion"].tolist(),
           additional_context=additional_context,
       )
-      instructions_prompt = prompts.proposition_generation_generate_instructions_prompt(
-          number_of_propositions=args.prop_count,
-          reasoning=turn_on_reasoning,
-          include_opinion=args.include_opinion,
+      instructions_prompt = (
+          prompts.proposition_generation_generate_instructions_prompt(
+              number_of_propositions=args.prop_count,
+              reasoning=turn_on_reasoning,
+              include_opinion=args.include_opinion,
+          )
       )
       r1_prompt = prompts.proposition_generation_generate_r1_prompt_string(
           df=row["r1_df"],
@@ -581,6 +606,11 @@ async def main():
         )
 
     # Start the LLM call process.
+    max_concurrent_calls = (
+        args.max_concurrent_calls
+        if args.max_concurrent_calls is not None
+        else len(all_prompts)
+    )
     (
         llm_response,
         llm_response_stats,
@@ -591,7 +621,7 @@ async def main():
         prompts_util.parse_proposition_response_json_reasoning
         if turn_on_reasoning
         else prompts_util.parse_proposition_response_json,
-        len(all_prompts),
+        max_concurrent_calls,
     )
     if (
         "propositions" not in llm_response.columns
