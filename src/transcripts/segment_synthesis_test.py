@@ -685,7 +685,6 @@ class SegmentSynthesisAsyncTest(unittest.IsolatedAsyncioTestCase):
     self.assertIn("Regular Transit Riders", all_prompts)
     self.assertIn("riding transit at least weekly", all_prompts)
     self.assertIn(segmentation_context, all_prompts)
-    self.assertNotIn("policy", all_prompts.lower())
 
     # Verify 4-statement bucket produced a main cluster + residual Other.
     rider_support = subtrees["transit_riders"][

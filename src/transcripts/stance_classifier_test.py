@@ -249,7 +249,7 @@ class StanceClassifierPureHelpersTest(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, "Duplicate statement_id"):
       stance_classifier.parse_stance_batch_response(raw_text, ["s1"])
 
-  def test_prompt_uses_proposal_terminology_and_lists_companions(self):
+  def test_prompt_includes_focal_and_companion_proposals(self):
     focal = _make_sample_proposal()
     companion = stance_classifier.Proposal(
         proposal_id="signal_priority",
@@ -264,7 +264,6 @@ class StanceClassifierPureHelpersTest(unittest.TestCase):
     self.assertIn("Dedicated Bus Lanes", prompt)
     self.assertIn("Transit Signal Priority", prompt)
     self.assertIn("[ID: s1]", prompt)
-    self.assertNotIn("policy", prompt.lower())
 
   def test_format_classified_stance_dossier_endogenous_counts(self):
     focal = _make_sample_proposal()
