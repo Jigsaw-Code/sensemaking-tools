@@ -1,0 +1,20 @@
+{
+  "additional_context": "Target jurisdiction: City of Springfield, Illinois (municipal government).\nComparable peer cities for external precedents and benchmarks: Peoria, Champaign, Bloomington, Rockford.",
+  "data_commons": {
+    "place_name": "Springfield, Illinois",
+    "place_dcid": "geoId/1772000"
+  },
+  "gcs_folder_path": "gs://<bucket>/<project>/",
+  "file_sources": {
+    "annual_budget.pdf": {
+      "description": "City adopted annual operating and capital budget detailing departmental allocations, paving line items, and revenue sources.",
+      "source_url": "https://example.gov/annual_budget.pdf"
+    }
+  },
+  "tools": {
+    "city_gis_districts": {
+      "api": "https://example.gov/arcgis/rest/services/Districts/FeatureServer/0/query?where=1=1&f=geojson",
+      "description": "Municipal GIS REST endpoint returning official neighborhood and council district boundaries as GeoJSON."
+    }
+  }
+}
