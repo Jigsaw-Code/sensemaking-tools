@@ -29,10 +29,16 @@ from unittest import mock
 
 import pandas as pd
 
+from src import proposition_simplification_runner
 from src.models import base_model
+from src.models import fake_base_model
 from src.proposition_refinement.agentic import candidate_drafts
 from src.proposition_refinement.agentic import refiner
 from src.propositions import proposal_simplifier
+from src.simulated_jury import main as simulated_jury_main
+from src.simulated_jury import simulated_jury
+from src.transcripts import segment_synthesis
+from src.transcripts import stance_classifier
 
 _FOCAL_PROPOSAL = refiner.ProposalSpec(
     proposal_id="bus-priority",
@@ -807,6 +813,372 @@ class CliAndBatchLoaderTest(unittest.TestCase):
     self.assertEqual(len(results), 5)
     self.assertLessEqual(peak, 2)
     self.assertEqual(peak, 2)
+
+  def test_flatten_variations_preserves_slate_order_and_rejects_invalid(self):
+    proposals = [
+        refiner.ProposalSpec(
+            proposal_id="p1",
+            title="Proposal One",
+            statement="Build protected bike lanes along Main Street.",
+        ),
+        refiner.ProposalSpec(
+            proposal_id="p2",
+            title="Proposal Two",
+            statement="Extend library evening hours on weekdays.",
+        ),
+    ]
+    results = [
+        {
+            "proposal_id": "p2",
+            "variations": [{
+                "variation_id": "v01",
+                "title": "Targeted Branch Hours",
+                "description": (
+                    "Extend evening hours at high-traffic library branches."
+                ),
+            }],
+        },
+        {
+            "proposal_id": "p1",
+            "variations": [
+                {
+                    "variation_id": "v01",
+                    "title": "Phased Bike Lane Pilot",
+                    "description": (
+                        "Pilot protected bike lanes with loading zones."
+                    ),
+                },
+                {
+                    "variation_id": "v02",
+                    "title": "Side-Street Bike Route",
+                    "description": (
+                        "Build protected bike lanes on parallel side streets."
+                    ),
+                },
+            ],
+        },
+    ]
+
+    df = refiner.flatten_variations_to_dataframe(proposals, results)
+    self.assertEqual(list(df.columns), list(refiner.FLATTENED_CSV_COLUMNS))
+    self.assertEqual(
+        list(zip(df["proposal_id"], df["variation_id"], df["is_baseline"])),
+        [
+            ("p1", "baseline", True),
+            ("p1", "v01", False),
+            ("p1", "v02", False),
+            ("p2", "baseline", True),
+            ("p2", "v01", False),
+        ],
+    )
+
+    with self.assertRaisesRegex(ValueError, "unknown proposal_id"):
+      refiner.flatten_variations_to_dataframe(
+          proposals, [{"proposal_id": "p99", "variations": []}]
+      )
+    with self.assertRaisesRegex(ValueError, "reserved variation_id"):
+      refiner.flatten_variations_to_dataframe(
+          proposals,
+          [{
+              "proposal_id": "p1",
+              "variations": [{
+                  "variation_id": "baseline",
+                  "title": "Collision",
+                  "description": "Colliding variation.",
+              }],
+          }],
+      )
+    with self.assertRaisesRegex(ValueError, "Duplicate"):
+      refiner.flatten_variations_to_dataframe(
+          proposals,
+          [{
+              "proposal_id": "p1",
+              "variations": [
+                  {
+                      "variation_id": "v01",
+                      "title": "First",
+                      "description": "First text.",
+                  },
+                  {
+                      "variation_id": "v01",
+                      "title": "Second",
+                      "description": "Second text.",
+                  },
+              ],
+          }],
+      )
+
+  def test_end_to_end_track_b_handoff_with_slate_synthesis_and_output_csv(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      root = pathlib.Path(tmpdir)
+
+      # 1. Multi-proposal CSV slate consumed directly by stance_classifier,
+      #    segment_synthesis (--proposal_slate), and agentic.refiner
+      #    (--input_proposals).
+      slate_path = root / "proposal_slate.csv"
+      pd.DataFrame([
+          {
+              "proposal_id": "bus_frequency",
+              "title": "Frequent Crosstown Buses",
+              "text": (
+                  "Run crosstown buses every 15 minutes during weekday peak"
+                  " hours using existing transit operating funds."
+              ),
+              "topic": "Mobility",
+          },
+          {
+              "proposal_id": "shade_trees",
+              "title": "Neighborhood Shade Trees",
+              "text": (
+                  "Plant 500 shade trees along hot residential sidewalks"
+                  " with a three-year watering plan."
+              ),
+              "topic": "Parks",
+          },
+      ]).to_csv(slate_path, index=False)
+      self.assertEqual(
+          [
+              p.proposal_id
+              for p in stance_classifier._load_proposals(slate_path)
+          ],
+          ["bus_frequency", "shade_trees"],
+      )
+
+      # 2. Batch segment synthesis writes <proposal_id>.md dossiers directly.
+      room_summaries = root / "room_summaries.json"
+      room_summaries.write_text(
+          json.dumps([{
+              "room_header": "===== Room: 1 =====",
+              "summaries": {
+                  "p_001": (
+                      "I support frequent buses if riders get live arrival"
+                      " signs."
+                  ),
+                  "p_002": (
+                      "I worry frequent buses could cut funding for side"
+                      " routes."
+                  ),
+              },
+          }]),
+          encoding="utf-8",
+      )
+      classifications = root / "stance_classifications.json"
+      classifications.write_text(
+          json.dumps({
+              "bus_frequency": {
+                  "R01_S01": "suggestion",
+                  "R01_S02": "critique",
+              },
+              "shade_trees": {
+                  "R01_S01": "unrelated",
+                  "R01_S02": "observation",
+              },
+          }),
+          encoding="utf-8",
+      )
+      participants_csv = root / "participants.csv"
+      pd.DataFrame([
+          {
+              "participant_id": "p_001",
+              "survey_text": "Better transit and cooler sidewalks matter.",
+              "seg_a": 1,
+              "seg_b": 0,
+          },
+          {
+              "participant_id": "p_002",
+              "survey_text": "Keep neighborhood bus routes funded.",
+              "seg_a": 0,
+              "seg_b": 1,
+          },
+      ]).to_csv(participants_csv, index=False)
+
+      dossiers_dir = root / "dossiers"
+      segment_synthesis.main([
+          "--room_summaries",
+          str(room_summaries),
+          "--classifications",
+          str(classifications),
+          "--proposal_slate",
+          str(slate_path),
+          "--participants_csv",
+          str(participants_csv),
+          "--segment_columns",
+          "seg_a",
+          "seg_b",
+          "--structure",
+          "flat_quotes",
+          "--output_dir",
+          str(dossiers_dir),
+      ])
+      self.assertTrue((dossiers_dir / "bus_frequency.md").is_file())
+      self.assertTrue((dossiers_dir / "shade_trees.md").is_file())
+
+      # 3. Agentic refiner writes both JSON outputs and flattened --output_csv.
+      refined_dir = root / "refined"
+      candidates_csv = refined_dir / "refined_candidates.csv"
+      refined_texts = {
+          "bus_frequency": (
+              "Run crosstown buses every 15 minutes at peak hours while"
+              " protecting side-route service and posting live stop signs."
+          ),
+          "shade_trees": (
+              "Plant 500 shade trees along hot sidewalks and let residents opt"
+              " in to adopt watering with city support."
+          ),
+      }
+
+      async def fake_executor(
+          request: refiner.SessionRequest,
+      ) -> refiner.SessionResult:
+        stmt = refined_texts[request.proposal.proposal_id]
+        _verify_in_slate(request.slate, "c01", stmt)
+        return refiner.SessionResult(
+            structured_output={
+                "proposal_id": request.proposal.proposal_id,
+                "variations": [_make_variation("v01", "c01", stmt)],
+            }
+        )
+
+      cli_args = refiner.get_args([
+          "--input_proposals",
+          str(slate_path),
+          "--feedback_dir",
+          str(dossiers_dir),
+          "--output_dir",
+          str(refined_dir),
+          "--output_csv",
+          str(candidates_csv),
+          "--save_dir",
+          str(root / "sessions"),
+          "--min_variations",
+          "1",
+          "--max_variations",
+          "3",
+          "--max_attempts",
+          "1",
+      ])
+      asyncio.run(refiner.run_cli(cli_args, session_executor=fake_executor))
+      self.assertTrue((refined_dir / "refined_variations.json").is_file())
+      self.assertTrue(candidates_csv.is_file())
+
+      # 4. Simplification runner consumes --output_csv directly.
+      simplified_csv = root / "refined_candidates_simplified.csv"
+      simplify_args = proposition_simplification_runner.get_args([
+          "--input_csv",
+          str(candidates_csv),
+          "--output_csv",
+          str(simplified_csv),
+          "--proposition_column",
+          "proposition",
+          "--max_fkgl",
+          "9.5",
+          "--max_sentences",
+          "6",
+      ])
+      fake_simplifier = fake_base_model.FakeBaseModel(
+          responses=[
+              {
+                  "text": (
+                      "Run crosstown buses every 15 minutes during busy weekday"
+                      " hours using current bus funds."
+                  )
+              },
+              {
+                  "text": (
+                      "Run crosstown buses every 15 minutes at busy times while"
+                      " keeping side bus routes and adding live signs."
+                  )
+              },
+              {
+                  "text": (
+                      "Plant 500 shade trees along hot home sidewalks with a"
+                      " three-year watering plan."
+                  )
+              },
+              {
+                  "text": (
+                      "Plant 500 shade trees along hot sidewalks and let local"
+                      " people sign up to water them with city help."
+                  )
+              },
+          ]
+      )
+      simplified_df = asyncio.run(
+          proposition_simplification_runner.run_simplification(
+              simplify_args, model=fake_simplifier
+          )
+      )
+      self.assertEqual(len(simplified_df), 4)
+
+      # 5. Simulated Jury consumes simplified CSV with MinMax bridging.
+      jury_out_csv = root / "simulated_jury_bridging_results.csv"
+      matrix_out_csv = root / "approval_matrix.csv"
+      jury_args = simulated_jury_main.build_arg_parser().parse_args([
+          "--participants_csv",
+          str(participants_csv),
+          "--statements_csv",
+          str(simplified_csv),
+          "--statement_column",
+          "post_simplified_statement",
+          "--group_by",
+          "proposal_id",
+          "--output_csv",
+          str(jury_out_csv),
+          "--output_approval_matrix_csv",
+          str(matrix_out_csv),
+          "--voting_mode",
+          "approval",
+          "--approval_scale",
+          "agree_disagree_neither",
+          "--approval_batch_size",
+          "1",
+          "--segment_columns",
+          "seg_a",
+          "seg_b",
+          "--bridging_metric",
+          "minmax",
+          "--include_segment_rates",
+      ])
+      jury_config = simulated_jury_main.config_from_args(jury_args)
+      evaluated_stmts = simplified_df["post_simplified_statement"].tolist()
+      mock_jury_rows = pd.DataFrame([
+          {
+              "data_row": {"participant_id": "p_001"},
+              "result": {stmt: True for stmt in evaluated_stmts},
+          },
+          {
+              "data_row": {"participant_id": "p_002"},
+              "result": {
+                  evaluated_stmts[0]: False,
+                  evaluated_stmts[1]: True,
+                  evaluated_stmts[2]: False,
+                  evaluated_stmts[3]: True,
+              },
+          },
+      ])
+      with mock.patch.object(
+          simulated_jury,
+          "run_simulated_jury",
+          new=mock.AsyncMock(return_value=(mock_jury_rows, {})),
+      ):
+        results_df = asyncio.run(
+            simulated_jury_main.run_from_csv(
+                str(participants_csv),
+                str(simplified_csv),
+                str(jury_out_csv),
+                model=fake_base_model.FakeBaseModel(),
+                config=jury_config,
+                output_approval_matrix_csv=str(matrix_out_csv),
+            )
+        )
+
+      bus_rows = results_df[results_df["proposal_id"] == "bus_frequency"]
+      v01_row = bus_rows[bus_rows["variation_id"] == "v01"].iloc[0]
+      base_row = bus_rows[bus_rows["variation_id"] == "baseline"].iloc[0]
+      self.assertEqual(v01_row["bridging_rank"], 1)
+      self.assertEqual(base_row["bridging_rank"], 2)
+      self.assertAlmostEqual(v01_row["minmax_approval"], 1.0)
+      self.assertAlmostEqual(base_row["minmax_approval"], 0.0)
 
 
 if __name__ == "__main__":

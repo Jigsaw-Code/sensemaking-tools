@@ -17,6 +17,8 @@
 import asyncio
 from collections.abc import Callable
 import json
+import pathlib
+import tempfile
 from typing import Any
 import unittest
 
@@ -517,6 +519,67 @@ class StanceClassifierAsyncTest(unittest.IsolatedAsyncioTestCase):
     self.assertCountEqual(
         classified.keys(), [stmt.statement_id for stmt in statements]
     )
+
+
+class LoadProposalSlateTest(unittest.TestCase):
+  """Tests for shared JSON and CSV proposal slate loading."""
+
+  def setUp(self):
+    super().setUp()
+    self.temp_dir = tempfile.TemporaryDirectory()
+    self.addCleanup(self.temp_dir.cleanup)
+    self.root = pathlib.Path(self.temp_dir.name)
+
+  def test_loads_json_envelope_and_statement_fallback(self):
+    slate_path = self.root / "slate.json"
+    slate_path.write_text(
+        json.dumps({
+            "proposals": [{
+                "proposal_id": "bus_frequency",
+                "title": "Frequent Buses",
+                "statement": "Run crosstown buses every 15 minutes.",
+                "topic": "Mobility",
+            }]
+        }),
+        encoding="utf-8",
+    )
+    proposals = stance_classifier._load_proposals(slate_path)
+    self.assertEqual(len(proposals), 1)
+    self.assertEqual(proposals[0].proposal_id, "bus_frequency")
+    self.assertEqual(proposals[0].text, "Run crosstown buses every 15 minutes.")
+    self.assertEqual(proposals[0].topic, "Mobility")
+
+  def test_loads_csv_slate_file(self):
+    csv_path = self.root / "slate.csv"
+    pd.DataFrame([
+        {
+            "proposal_id": "bus_frequency",
+            "title": "Frequent Buses",
+            "text": "Run crosstown buses every 15 minutes.",
+            "topic": "Mobility",
+        },
+        {
+            "proposal_id": "shade_trees",
+            "title": "Shade Trees",
+            "text": "Plant 500 shade trees along hot sidewalks.",
+            "topic": "Parks",
+        },
+    ]).to_csv(csv_path, index=False)
+
+    proposals = stance_classifier.load_proposal_slate(csv_path)
+    self.assertEqual(
+        [p.proposal_id for p in proposals],
+        ["bus_frequency", "shade_trees"],
+    )
+    self.assertEqual(
+        proposals[1].text, "Plant 500 shade trees along hot sidewalks."
+    )
+
+  def test_rejects_unsupported_extension(self):
+    txt_path = self.root / "slate.txt"
+    txt_path.write_text("not a slate", encoding="utf-8")
+    with self.assertRaisesRegex(ValueError, "Unsupported proposal slate"):
+      stance_classifier.load_proposal_slate(txt_path)
 
 
 if __name__ == "__main__":

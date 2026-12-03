@@ -31,9 +31,12 @@ import itertools
 import json
 import logging
 import os
+import pathlib
 import re
 import types
 from typing import Any
+
+import pandas as pd
 
 from src import runner_utils
 from src.models import base_model
@@ -796,25 +799,146 @@ def format_classified_stance_dossier(
   return "\n".join(lines).strip()
 
 
-def _load_proposals(path: str | os.PathLike[str]) -> list[Proposal]:
-  """Loads actionable proposals from a JSON list file."""
-  with open(path, "r") as f:
-    raw_items = json.load(f)
-  if not isinstance(raw_items, list):
-    raise ValueError("Proposals JSON must contain a top-level list.")
-  proposals: list[Proposal] = []
-  for item in raw_items:
-    if not isinstance(item, dict):
-      raise ValueError(f"Expected proposal object, got {item!r}.")
-    proposals.append(
-        Proposal(
-            proposal_id=str(item["proposal_id"]),
-            title=str(item["title"]),
-            text=str(item["text"]),
-            topic=str(item.get("topic", "")),
-        )
+_SAFE_PROPOSAL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+
+
+def validate_proposal_id(raw_id: Any) -> str:
+  """Validates and normalizes a filename-safe proposal identifier.
+
+  Args:
+    raw_id: Raw proposal identifier value from JSON or CSV input.
+
+  Returns:
+    Stripped, filename-safe proposal identifier string.
+
+  Raises:
+    ValueError: If `raw_id` is empty, non-string, or contains unsafe path
+      characters.
+  """
+  if not isinstance(raw_id, str) or not raw_id.strip():
+    raise ValueError("Proposal record is missing a non-empty 'proposal_id'.")
+  proposal_id = raw_id.strip()
+  if not _SAFE_PROPOSAL_ID_RE.match(proposal_id):
+    raise ValueError(
+        f"Unsafe proposal_id {proposal_id!r}. Proposal IDs must start with an"
+        " alphanumeric character and contain only ASCII letters, digits,"
+        " underscores, or hyphens."
     )
+  return proposal_id
+
+
+def parse_proposal_dict(
+    item: Mapping[str, Any], *, require_safe_id: bool = False
+) -> Proposal:
+  """Converts a raw proposal mapping into a validated `Proposal`."""
+  raw_id = item.get("proposal_id")
+  if require_safe_id:
+    proposal_id = validate_proposal_id(raw_id)
+  elif isinstance(raw_id, str) and raw_id.strip():
+    proposal_id = raw_id.strip()
+  else:
+    raise ValueError("Proposal record is missing a non-empty 'proposal_id'.")
+
+  raw_title = item.get("title")
+  if not isinstance(raw_title, str) or not raw_title.strip():
+    raise ValueError(
+        f"Proposal {proposal_id!r} is missing a non-empty string for 'title'."
+    )
+
+  text = ""
+  for key in ("text", "statement", "proposition"):
+    value = item.get(key)
+    if isinstance(value, str) and value.strip():
+      text = value.strip()
+      break
+  if not text:
+    raise ValueError(
+        f"Proposal {proposal_id!r} is missing a non-empty string for 'text',"
+        " 'statement', or 'proposition'."
+    )
+
+  raw_topic = item.get("topic", "")
+  topic = raw_topic.strip() if isinstance(raw_topic, str) else ""
+  return Proposal(
+      proposal_id=proposal_id,
+      title=raw_title.strip(),
+      text=text,
+      topic=topic,
+  )
+
+
+def load_proposal_slate(path: str | os.PathLike[str]) -> list[Proposal]:
+  """Loads and validates a multi-proposal slate from `.json` or `.csv`.
+
+  Accepts:
+    - A `.json` file containing a top-level list of proposal objects or an
+      envelope object with a `"proposals"` array.
+    - A `.csv` file with columns `proposal_id`, `title`, and `text` (falling
+      back to `statement` or `proposition`), plus optional `topic`.
+
+  Each record must have a unique, filename-safe `proposal_id`.
+
+  Args:
+    path: Path to the multi-proposal slate file (`.json` or `.csv`).
+
+  Returns:
+    Ordered list of validated `Proposal` instances.
+
+  Raises:
+    FileNotFoundError: If `path` does not exist.
+    ValueError: If file format, required fields, or ID uniqueness fail.
+  """
+  slate_path = pathlib.Path(path)
+  if not slate_path.is_file():
+    raise FileNotFoundError(f"Proposal slate file not found: {slate_path}")
+
+  suffix = slate_path.suffix.lower()
+  if suffix == ".csv":
+    df = pd.read_csv(slate_path, keep_default_na=False, na_values=[""])
+    raw_items: list[Any] = df.to_dict(orient="records")
+  elif suffix == ".json":
+    raw_payload = json.loads(slate_path.read_text(encoding="utf-8"))
+    if isinstance(raw_payload, Mapping) and isinstance(
+        raw_payload.get("proposals"), list
+    ):
+      raw_items = raw_payload["proposals"]
+    elif isinstance(raw_payload, list):
+      raw_items = raw_payload
+    else:
+      raise ValueError(
+          "Slate JSON must be a list or contain a 'proposals' list:"
+          f" {slate_path}"
+      )
+  else:
+    raise ValueError(
+        f"Unsupported proposal slate extension {suffix!r}; expected .json or"
+        " .csv."
+    )
+
+  if not raw_items:
+    raise ValueError(f"Proposal slate contains no proposals: {slate_path}")
+
+  proposals: list[Proposal] = []
+  seen_ids: set[str] = set()
+  for idx, item in enumerate(raw_items):
+    if not isinstance(item, Mapping):
+      raise ValueError(
+          f"Slate entry at index {idx} must be a mapping, got"
+          f" {type(item).__name__}."
+      )
+    proposal = parse_proposal_dict(item, require_safe_id=True)
+    if proposal.proposal_id in seen_ids:
+      raise ValueError(
+          f"Duplicate proposal_id in slate: {proposal.proposal_id!r}."
+      )
+    seen_ids.add(proposal.proposal_id)
+    proposals.append(proposal)
   return proposals
+
+
+def _load_proposals(path: str | os.PathLike[str]) -> list[Proposal]:
+  """Loads actionable proposals from a `.json` or `.csv` slate file."""
+  return load_proposal_slate(path)
 
 
 def main() -> None:
@@ -834,7 +958,7 @@ def main() -> None:
       "--proposals",
       type=str,
       required=True,
-      help="Path to JSON list of actionable proposals.",
+      help="Path to actionable proposals slate (.csv or .json).",
   )
   parser.add_argument(
       "--proposal_id",

@@ -17,9 +17,12 @@
 from collections import abc
 import io
 import json
+import pathlib
 import re
+import tempfile
 from typing import Any
 import unittest
+from unittest import mock
 
 import pandas as pd
 
@@ -776,6 +779,363 @@ class SegmentSynthesisAsyncTest(unittest.IsolatedAsyncioTestCase):
           {},
           {"seg_a": 0},
       )
+
+
+class BatchSlateSynthesisCliTest(unittest.TestCase):
+  """Tests for multi-proposal slate loading and CLI batch/single modes."""
+
+  def setUp(self):
+    super().setUp()
+    self.temp_dir = tempfile.TemporaryDirectory()
+    self.addCleanup(self.temp_dir.cleanup)
+    self.root = pathlib.Path(self.temp_dir.name)
+
+    self.room_summaries = self.root / "room_summaries.json"
+    self.room_summaries.write_text(
+        json.dumps([{
+            "room_header": "===== Room: 1 =====",
+            "summaries": {
+                "p_001": "I support frequent buses with live arrival signs.",
+                "p_002": "Plant shade trees along hot residential sidewalks.",
+            },
+        }]),
+        encoding="utf-8",
+    )
+    self.participants_csv = self.root / "participants.csv"
+    pd.DataFrame([
+        {
+            "participant_id": "p_001",
+            "seg_a": 1,
+            "seg_b": 0,
+        },
+        {
+            "participant_id": "p_002",
+            "seg_a": 0,
+            "seg_b": 1,
+        },
+    ]).to_csv(self.participants_csv, index=False)
+    self.classifications = self.root / "classifications.json"
+    self.classifications.write_text(
+        json.dumps({
+            "bus_frequency": {
+                "R01_S01": "suggestion",
+                "R01_S02": "unrelated",
+            },
+            "shade_trees": {
+                "R01_S01": "unrelated",
+                "R01_S02": "support",
+            },
+        }),
+        encoding="utf-8",
+    )
+
+  def test_load_proposal_slate_supports_list_envelope_and_statement_fallback(
+      self,
+  ):
+    slate_path = self.root / "slate.json"
+    slate_path.write_text(
+        json.dumps({
+            "proposals": [{
+                "proposal_id": "prop_01",
+                "title": "Shared Gardens",
+                "statement": "Open unused city lots for community gardens.",
+                "topic": "Parks",
+            }]
+        }),
+        encoding="utf-8",
+    )
+    proposals = segment_synthesis.load_proposal_slate(slate_path)
+    self.assertEqual(len(proposals), 1)
+    self.assertEqual(proposals[0].proposal_id, "prop_01")
+    self.assertEqual(
+        proposals[0].text, "Open unused city lots for community gardens."
+    )
+    self.assertEqual(proposals[0].topic, "Parks")
+
+  def test_load_proposal_slate_rejects_unsafe_and_duplicate_ids(self):
+    for bad_id in ("../escape", "dir/name", "has space", "", ".dot", "-dash"):
+      bad_path = self.root / "bad.json"
+      bad_path.write_text(
+          json.dumps(
+              [{"proposal_id": bad_id, "title": "Title", "text": "Text."}]
+          ),
+          encoding="utf-8",
+      )
+      with self.assertRaisesRegex(ValueError, "proposal_id"):
+        segment_synthesis.load_proposal_slate(bad_path)
+
+    dup_path = self.root / "dup.json"
+    dup_path.write_text(
+        json.dumps([
+            {"proposal_id": "p1", "title": "A", "text": "Text A."},
+            {"proposal_id": "p1", "title": "B", "text": "Text B."},
+        ]),
+        encoding="utf-8",
+    )
+    with self.assertRaisesRegex(ValueError, "Duplicate proposal_id"):
+      segment_synthesis.load_proposal_slate(dup_path)
+
+  def test_cli_batch_slate_mode_writes_one_dossier_per_proposal(self):
+    slate_path = self.root / "slate.json"
+    slate_path.write_text(
+        json.dumps([
+            {
+                "proposal_id": "bus_frequency",
+                "title": "Frequent Buses",
+                "text": "Run crosstown buses every 15 minutes at peak hours.",
+            },
+            {
+                "proposal_id": "shade_trees",
+                "title": "Neighborhood Shade Trees",
+                "text": (
+                    "Plant 500 shade trees along hot residential sidewalks."
+                ),
+            },
+        ]),
+        encoding="utf-8",
+    )
+    out_dir = self.root / "dossiers"
+    segment_synthesis.main([
+        "--room_summaries",
+        str(self.room_summaries),
+        "--classifications",
+        str(self.classifications),
+        "--proposal_slate",
+        str(slate_path),
+        "--participants_csv",
+        str(self.participants_csv),
+        "--segment_columns",
+        "seg_a",
+        "seg_b",
+        "--structure",
+        "flat_quotes",
+        "--output_dir",
+        str(out_dir),
+    ])
+
+    bus_md = out_dir / "bus_frequency.md"
+    trees_md = out_dir / "shade_trees.md"
+    self.assertTrue(bus_md.is_file())
+    self.assertTrue(trees_md.is_file())
+    self.assertIn("live arrival signs", bus_md.read_text(encoding="utf-8"))
+    self.assertIn(
+        "hot residential sidewalks", trees_md.read_text(encoding="utf-8")
+    )
+
+  def test_cli_batch_slate_supports_csv_and_legacy_slate_json_alias(self):
+    csv_slate = self.root / "proposal_slate.csv"
+    pd.DataFrame([
+        {
+            "proposal_id": "bus_frequency",
+            "title": "Frequent Buses",
+            "text": "Run crosstown buses every 15 minutes at peak hours.",
+            "topic": "Mobility",
+        },
+        {
+            "proposal_id": "shade_trees",
+            "title": "Neighborhood Shade Trees",
+            "text": "Plant 500 shade trees along hot residential sidewalks.",
+            "topic": "Parks",
+        },
+    ]).to_csv(csv_slate, index=False)
+
+    out_primary = self.root / "dossiers_csv_primary"
+    segment_synthesis.main([
+        "--room_summaries",
+        str(self.room_summaries),
+        "--classifications",
+        str(self.classifications),
+        "--proposal_slate",
+        str(csv_slate),
+        "--participants_csv",
+        str(self.participants_csv),
+        "--segment_columns",
+        "seg_a",
+        "seg_b",
+        "--structure",
+        "flat_quotes",
+        "--output_dir",
+        str(out_primary),
+    ])
+    self.assertTrue((out_primary / "bus_frequency.md").is_file())
+    self.assertTrue((out_primary / "shade_trees.md").is_file())
+
+    out_legacy = self.root / "dossiers_csv_legacy"
+    segment_synthesis.main([
+        "--room_summaries",
+        str(self.room_summaries),
+        "--classifications",
+        str(self.classifications),
+        "--slate_json",
+        str(csv_slate),
+        "--participants_csv",
+        str(self.participants_csv),
+        "--segment_columns",
+        "seg_a",
+        "seg_b",
+        "--structure",
+        "flat_quotes",
+        "--output_dir",
+        str(out_legacy),
+    ])
+    self.assertTrue((out_legacy / "bus_frequency.md").is_file())
+    self.assertTrue((out_legacy / "shade_trees.md").is_file())
+
+  def test_cli_single_proposal_mode_remains_supported(self):
+    prop_path = self.root / "bus_frequency.json"
+    prop_path.write_text(
+        json.dumps({
+            "proposal_id": "bus_frequency",
+            "title": "Frequent Buses",
+            "text": "Run crosstown buses every 15 minutes at peak hours.",
+        }),
+        encoding="utf-8",
+    )
+    out_file = self.root / "single" / "bus_frequency.md"
+    segment_synthesis.main([
+        "--room_summaries",
+        str(self.room_summaries),
+        "--classifications",
+        str(self.classifications),
+        "--proposal_json",
+        str(prop_path),
+        "--participants_csv",
+        str(self.participants_csv),
+        "--segment_columns",
+        "seg_a",
+        "seg_b",
+        "--structure",
+        "flat_quotes",
+        "--output",
+        str(out_file),
+    ])
+    self.assertTrue(out_file.is_file())
+    self.assertIn("live arrival signs", out_file.read_text(encoding="utf-8"))
+
+  def test_cli_rejects_mismatched_input_and_output_flags(self):
+    with self.assertRaises(SystemExit):
+      segment_synthesis.main([
+          "--room_summaries",
+          str(self.room_summaries),
+          "--classifications",
+          str(self.classifications),
+          "--slate_json",
+          str(self.root / "slate.json"),
+          "--participants_csv",
+          str(self.participants_csv),
+          "--output",
+          str(self.root / "out.md"),
+      ])
+    with self.assertRaises(SystemExit):
+      segment_synthesis.main([
+          "--room_summaries",
+          str(self.room_summaries),
+          "--classifications",
+          str(self.classifications),
+          "--proposal_json",
+          str(self.root / "prop.json"),
+          "--participants_csv",
+          str(self.participants_csv),
+          "--output_dir",
+          str(self.root / "out_dir"),
+      ])
+
+  def test_batch_mode_persists_completed_dossiers_before_later_failure(self):
+    slate_path = self.root / "slate.json"
+    slate_path.write_text(
+        json.dumps([
+            {
+                "proposal_id": "bus_frequency",
+                "title": "Frequent Buses",
+                "text": "Run crosstown buses every 15 minutes at peak hours.",
+            },
+            {
+                "proposal_id": "shade_trees",
+                "title": "Neighborhood Shade Trees",
+                "text": (
+                    "Plant 500 shade trees along hot residential sidewalks."
+                ),
+            },
+        ]),
+        encoding="utf-8",
+    )
+    out_dir = self.root / "dossiers_partial"
+    real_synth = segment_synthesis.synthesize_proposal_view
+
+    async def fail_on_second(**kwargs):
+      if kwargs["focal_proposal"].proposal_id == "shade_trees":
+        raise RuntimeError("Simulated mid-batch API failure")
+      return await real_synth(**kwargs)
+
+    with mock.patch.object(
+        segment_synthesis,
+        "synthesize_proposal_view",
+        side_effect=fail_on_second,
+    ):
+      with self.assertRaisesRegex(RuntimeError, "Simulated mid-batch"):
+        segment_synthesis.main([
+            "--room_summaries",
+            str(self.room_summaries),
+            "--classifications",
+            str(self.classifications),
+            "--slate_json",
+            str(slate_path),
+            "--participants_csv",
+            str(self.participants_csv),
+            "--segment_columns",
+            "seg_a",
+            "seg_b",
+            "--structure",
+            "flat_quotes",
+            "--output_dir",
+            str(out_dir),
+        ])
+
+    # First proposal's dossier must already be written to disk.
+    self.assertTrue((out_dir / "bus_frequency.md").is_file())
+    self.assertFalse((out_dir / "shade_trees.md").exists())
+
+  def test_batch_mode_fails_fast_when_classifications_missing_proposal(self):
+    slate_path = self.root / "slate_missing.json"
+    slate_path.write_text(
+        json.dumps([
+            {
+                "proposal_id": "bus_frequency",
+                "title": "Frequent Buses",
+                "text": "Run crosstown buses every 15 minutes at peak hours.",
+            },
+            {
+                "proposal_id": "missing_proposal",
+                "title": "Missing Proposal",
+                "text": "Not present in stance classifications.",
+            },
+        ]),
+        encoding="utf-8",
+    )
+    out_dir = self.root / "dossiers_missing"
+    synth_mock = mock.AsyncMock()
+    with mock.patch.object(
+        segment_synthesis, "synthesize_proposal_view", new=synth_mock
+    ):
+      with self.assertRaises(KeyError):
+        segment_synthesis.main([
+            "--room_summaries",
+            str(self.room_summaries),
+            "--classifications",
+            str(self.classifications),
+            "--slate_json",
+            str(slate_path),
+            "--participants_csv",
+            str(self.participants_csv),
+            "--segment_columns",
+            "seg_a",
+            "seg_b",
+            "--structure",
+            "flat_quotes",
+            "--output_dir",
+            str(out_dir),
+        ])
+    synth_mock.assert_not_called()
 
 
 if __name__ == "__main__":

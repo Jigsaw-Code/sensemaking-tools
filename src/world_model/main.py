@@ -171,7 +171,8 @@ def main():
       result_df.to_pickle(sys.stdout.buffer)
 
   except (FileNotFoundError, IOError, TypeError, ValueError) as e:
-    print(f"Error: {e}")
+    print(f"Error: {e}", file=sys.stderr)
+    sys.exit(1)
 
 
 if __name__ == "__main__":

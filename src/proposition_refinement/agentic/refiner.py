@@ -64,6 +64,15 @@ DEFAULT_TIMEOUT_SECONDS: float = 600.0
 DEFAULT_RETRY_DELAY_SECONDS: float = 2.0
 DEFAULT_MAX_STACKED_FOR_DECOMPOSITION: int = 6
 
+BASELINE_VARIATION_ID: str = "baseline"
+FLATTENED_CSV_COLUMNS: tuple[str, ...] = (
+    "proposal_id",
+    "variation_id",
+    "title",
+    "proposition",
+    "is_baseline",
+)
+
 REQUIRED_VARIATION_FIELDS: tuple[str, ...] = (
     "variation_id",
     "candidate_id",
@@ -1396,12 +1405,141 @@ async def refine_proposal(
   return result_payload
 
 
+def flatten_variations_to_dataframe(
+    proposals: Sequence[ProposalSpec],
+    results: Sequence[Mapping[str, Any]],
+) -> pd.DataFrame:
+  """Flattens baseline proposals and refined variations into a DataFrame.
+
+  Emits each proposal's baseline statement (`variation_id="baseline"`,
+  `is_baseline=True`) followed by its refined variations (`is_baseline=False`)
+  in the order of `proposals`. The resulting columns match
+  `src.proposition_simplification_runner` and `src.simulated_jury.main`.
+
+  Args:
+    proposals: Ordered baseline proposal specifications.
+    results: Per-proposal result dicts returned by `refine_proposal` /
+      `refine_proposals`.
+
+  Returns:
+    DataFrame with columns `FLATTENED_CSV_COLUMNS`.
+
+  Raises:
+    ValueError: If results reference unknown `proposal_id`s, collide with
+      `"baseline"`, duplicate `(proposal_id, variation_id)` pairs, or omit
+      required variation fields.
+  """
+  proposals_by_id = {prop.proposal_id: prop for prop in proposals}
+  variations_by_proposal: dict[str, list[dict[str, Any]]] = {
+      prop.proposal_id: [] for prop in proposals
+  }
+  seen_pairs: set[tuple[str, str]] = set()
+
+  for record_idx, record in enumerate(results):
+    proposal_id = str(record.get("proposal_id") or "").strip()
+    if proposal_id not in proposals_by_id:
+      raise ValueError(
+          f"Refinement result {record_idx} references unknown proposal_id"
+          f" {proposal_id!r}."
+      )
+    raw_variations = record.get("variations")
+    if not isinstance(raw_variations, list):
+      raise ValueError(
+          f"Refinement result for {proposal_id!r} must contain a 'variations'"
+          " list."
+      )
+
+    fallback_title = proposals_by_id[proposal_id].title
+    for var_idx, variation in enumerate(raw_variations):
+      if not isinstance(variation, Mapping):
+        raise ValueError(
+            f"Variation {var_idx} for {proposal_id!r} must be a mapping."
+        )
+      raw_var_id = variation.get("variation_id")
+      if not isinstance(raw_var_id, str) or not raw_var_id.strip():
+        raise ValueError(
+            f"Variation {var_idx} for {proposal_id!r} is missing a non-empty"
+            " 'variation_id'."
+        )
+      variation_id = raw_var_id.strip()
+      if variation_id.lower() == BASELINE_VARIATION_ID:
+        raise ValueError(
+            f"Variation for {proposal_id!r} uses reserved variation_id"
+            f" {variation_id!r}."
+        )
+      pair = (proposal_id, variation_id)
+      if pair in seen_pairs:
+        raise ValueError(
+            f"Duplicate (proposal_id, variation_id) pair detected: {pair!r}."
+        )
+      seen_pairs.add(pair)
+
+      raw_title = variation.get("title")
+      title = (
+          raw_title.strip()
+          if isinstance(raw_title, str) and raw_title.strip()
+          else fallback_title
+      )
+      proposition = ""
+      for key in ("description", "statement", "proposition"):
+        value = variation.get(key)
+        if isinstance(value, str) and value.strip():
+          proposition = value.strip()
+          break
+      if not proposition:
+        raise ValueError(
+            f"Variation {proposal_id!r}/{variation_id!r} is missing a non-empty"
+            " 'description', 'statement', or 'proposition'."
+        )
+      variations_by_proposal[proposal_id].append({
+          "proposal_id": proposal_id,
+          "variation_id": variation_id,
+          "title": title,
+          "proposition": proposition,
+          "is_baseline": False,
+      })
+
+  rows: list[dict[str, Any]] = []
+  for proposal in proposals:
+    rows.append({
+        "proposal_id": proposal.proposal_id,
+        "variation_id": BASELINE_VARIATION_ID,
+        "title": proposal.title,
+        "proposition": proposal.statement,
+        "is_baseline": True,
+    })
+    rows.extend(variations_by_proposal[proposal.proposal_id])
+
+  return pd.DataFrame(rows, columns=list(FLATTENED_CSV_COLUMNS))
+
+
+def write_flattened_variations_csv(
+    proposals: Sequence[ProposalSpec],
+    results: Sequence[Mapping[str, Any]],
+    output_csv_path: pathlib.Path,
+) -> pd.DataFrame:
+  """Writes flattened baseline and refined variations to `output_csv_path`."""
+  result_df = flatten_variations_to_dataframe(proposals, results)
+  out_path = pathlib.Path(output_csv_path)
+  out_path.parent.mkdir(parents=True, exist_ok=True)
+  result_df.to_csv(out_path, index=False)
+  logging.info(
+      "Wrote %d flattened candidate row(s) (%d baseline, %d refined) to %s.",
+      len(result_df),
+      len(proposals),
+      len(result_df) - len(proposals),
+      out_path,
+  )
+  return result_df
+
+
 async def refine_proposals(
     proposals: Sequence[ProposalSpec],
     feedback_by_id: Mapping[str, str],
     *,
     save_dir: pathlib.Path,
     output_dir: pathlib.Path | None = None,
+    output_csv: pathlib.Path | None = None,
     corpus_dir: pathlib.Path | None = None,
     model_name: str = DEFAULT_MODEL_NAME,
     min_variations: int = DEFAULT_MIN_VARIATIONS,
@@ -1422,6 +1560,8 @@ async def refine_proposals(
       max_concurrent_sessions
   )
   if not proposals:
+    if output_csv is not None:
+      write_flattened_variations_csv(proposals, [], output_csv)
     return []
 
   semaphore = asyncio.Semaphore(validated_concurrency)
@@ -1459,6 +1599,8 @@ async def refine_proposals(
         len(results),
         combined_path,
     )
+  if output_csv is not None:
+    write_flattened_variations_csv(proposals, results, output_csv)
   return results
 
 
@@ -1469,9 +1611,9 @@ def _parse_proposal_record(record: Mapping[str, Any], idx: int) -> ProposalSpec:
   )
   proposal_id = str(raw_id).strip()
   statement = str(
-      record.get("statement")
+      record.get("text")
+      or record.get("statement")
       or record.get("proposition")
-      or record.get("text")
       or ""
   ).strip()
   title = str(record.get("title") or proposal_id).strip()
@@ -1601,12 +1743,12 @@ def get_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
       )
   )
   parser.add_argument(
-      "--input_proposals_json",
       "--input_proposals",
+      "--input_proposals_json",
       dest="input_proposals_path",
       type=pathlib.Path,
       required=True,
-      help="Path to input proposals file (.json or .csv).",
+      help="Path to input proposals slate (.csv or .json).",
   )
   parser.add_argument(
       "--feedback_dir",
@@ -1631,6 +1773,15 @@ def get_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
       type=pathlib.Path,
       required=True,
       help="Directory to write per-proposal and combined refined JSON outputs.",
+  )
+  parser.add_argument(
+      "--output_csv",
+      type=pathlib.Path,
+      default=None,
+      help=(
+          "Optional CSV path to write flattened baseline proposals and refined"
+          " variations ready for simplification and Simulated Jury evaluation."
+      ),
   )
   parser.add_argument(
       "--save_dir",
@@ -1760,6 +1911,7 @@ async def run_cli(
       feedback_by_id,
       save_dir=args.save_dir,
       output_dir=args.output_dir,
+      output_csv=args.output_csv,
       corpus_dir=args.corpus_dir,
       model_name=args.model_name,
       min_variations=args.min_variations,

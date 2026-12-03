@@ -30,6 +30,7 @@ import enum
 import json
 import logging
 import os
+import pathlib
 from typing import Any, TextIO
 
 import pandas as pd
@@ -1883,10 +1884,45 @@ def format_segment_conditioned_view(
   raise ValueError(f"Unsupported SegmentViewStructure: {structure!r}.")
 
 
-def main() -> None:
-  """Command-line entry point for segment-conditioned worldview synthesis."""
+validate_proposal_id = stance_classifier.validate_proposal_id
+load_proposal_slate = stance_classifier.load_proposal_slate
+
+
+def _extract_proposal_classifications(
+    raw_classifications: abc.Mapping[str, Any],
+    proposal_id: str,
+    *,
+    allow_flat_fallback: bool,
+) -> dict[str, stance_classifier.ClassifiedStatement]:
+  """Extracts normalized stance classifications for a single proposal."""
+  if proposal_id in raw_classifications and isinstance(
+      raw_classifications[proposal_id], abc.Mapping
+  ):
+    proposal_ratings = raw_classifications[proposal_id]
+  elif allow_flat_fallback and all(
+      isinstance(v, str) for v in raw_classifications.values()
+  ):
+    proposal_ratings = raw_classifications
+  else:
+    raise KeyError(
+        f"Stance classifications missing entry for proposal_id {proposal_id!r}."
+    )
+  return {
+      stmt_id: stance_classifier.ClassifiedStatement(
+          statement_id=stmt_id,
+          stance=stance_classifier.normalize_stance_label(raw_label),
+      )
+      for stmt_id, raw_label in proposal_ratings.items()
+  }
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+  """Builds the CLI argument parser for segment-conditioned synthesis."""
   parser = argparse.ArgumentParser(
-      description="Synthesize segment-conditioned views for a focal proposal."
+      description=(
+          "Synthesize segment-conditioned views for a single focal proposal or"
+          " an entire multi-proposal slate."
+      )
   )
   parser.add_argument(
       "--room_summaries",
@@ -1900,11 +1936,26 @@ def main() -> None:
       required=True,
       help="Path to stance classifications JSON from stance_classifier.",
   )
-  parser.add_argument(
+  proposal_input_group = parser.add_mutually_exclusive_group(required=True)
+  proposal_input_group.add_argument(
       "--proposal_json",
       type=str,
-      required=True,
-      help="Path to JSON file describing the focal proposal.",
+      default=None,
+      help=(
+          "Path to JSON file describing a single focal proposal (pair with"
+          " --output)."
+      ),
+  )
+  proposal_input_group.add_argument(
+      "--proposal_slate",
+      "--slate_json",
+      dest="proposal_slate",
+      type=str,
+      default=None,
+      help=(
+          "Path to multi-proposal slate file (.csv or .json) to synthesize one"
+          " <proposal_id>.md file per proposal (pair with --output_dir)."
+      ),
   )
   parser.add_argument(
       "--participants_csv",
@@ -1944,11 +1995,21 @@ def main() -> None:
       default=SegmentViewStructure.WORLDVIEW_SYNTHESIS.value,
       help="Output view structure to render.",
   )
-  parser.add_argument(
+  output_group = parser.add_mutually_exclusive_group(required=True)
+  output_group.add_argument(
       "--output",
       type=str,
-      required=True,
-      help="Path to write the rendered markdown view.",
+      default=None,
+      help="Path to write the rendered markdown view for --proposal_json.",
+  )
+  output_group.add_argument(
+      "--output_dir",
+      type=str,
+      default=None,
+      help=(
+          "Directory to write <proposal_id>.md markdown views for"
+          " --proposal_slate."
+      ),
   )
   parser.add_argument(
       "--model",
@@ -1962,38 +2023,92 @@ def main() -> None:
       default=DEFAULT_MAX_CONCURRENT_CALLS,
       help="Maximum concurrent model calls.",
   )
-  args = parser.parse_args()
+  return parser
 
-  logging.basicConfig(level=logging.INFO)
+
+async def synthesize_proposal_view(
+    *,
+    focal_proposal: stance_classifier.Proposal,
+    statements: abc.Sequence[stance_classifier.DeliberationStatement],
+    classifications: abc.Mapping[str, stance_classifier.ClassifiedStatement],
+    participant_to_segments: abc.Mapping[str, frozenset[str]],
+    segments: abc.Sequence[SegmentSpec],
+    segment_counts: abc.Mapping[str, int],
+    structure: SegmentViewStructure,
+    segmentation_context: str = "",
+    model: base_model.BaseModel | None = None,
+    max_concurrent_calls: int = DEFAULT_MAX_CONCURRENT_CALLS,
+) -> str:
+  """Synthesizes and renders a segment-conditioned view for one proposal."""
+  partitioned = partition_statements_by_segment_and_stance(
+      statements=statements,
+      classifications=classifications,
+      participant_to_segments=participant_to_segments,
+      segments=segments,
+  )
+  subtrees = None
+  worldviews = None
+  if structure in (
+      SegmentViewStructure.SUBTREE_ALL_QUOTES,
+      SegmentViewStructure.SUBTREE_TOP_QUOTES,
+  ):
+    if model is None:
+      raise ValueError(f"A model is required for structure={structure.value}.")
+    subtrees = await build_segment_subtrees(
+        model=model,
+        focal_proposal=focal_proposal,
+        segments=segments,
+        segment_stance_statements=partitioned,
+        segmentation_context=segmentation_context,
+        max_concurrent_calls=max_concurrent_calls,
+    )
+  elif structure == SegmentViewStructure.WORLDVIEW_SYNTHESIS:
+    if model is None:
+      raise ValueError(f"A model is required for structure={structure.value}.")
+    worldviews = await synthesize_all_segment_worldviews(
+        model=model,
+        focal_proposal=focal_proposal,
+        segments=segments,
+        segment_counts=segment_counts,
+        segment_stance_statements=partitioned,
+        segmentation_context=segmentation_context,
+        max_concurrent_calls=max_concurrent_calls,
+    )
+  return format_segment_conditioned_view(
+      structure=structure,
+      segments=segments,
+      segment_stance_statements=partitioned,
+      segment_counts=segment_counts,
+      segmentation_context=segmentation_context,
+      segment_subtrees=subtrees,
+      worldviews=worldviews,
+  )
+
+
+def run_cli(
+    args: argparse.Namespace,
+    *,
+    model: base_model.BaseModel | None = None,
+) -> list[pathlib.Path]:
+  """Executes segment synthesis from parsed CLI arguments.
+
+  Args:
+    args: Parsed CLI namespace from `build_arg_parser()`.
+    model: Optional pre-instantiated model (used in tests or callers).
+
+  Returns:
+    Ordered list of written Markdown dossier paths.
+  """
   rooms = summarize_rooms.load_room_summaries(args.room_summaries)
   statements = stance_classifier.statements_from_room_summaries(rooms)
 
-  with open(args.proposal_json, "r") as f:
-    prop_data = json.load(f)
-  focal_proposal = stance_classifier.Proposal(
-      proposal_id=str(prop_data["proposal_id"]),
-      title=str(prop_data["title"]),
-      text=str(prop_data["text"]),
-      topic=str(prop_data.get("topic", "")),
-  )
-
-  with open(args.classifications, "r") as f:
+  with open(args.classifications, "r", encoding="utf-8") as f:
     raw_classifications = json.load(f)
-  proposal_ratings = raw_classifications.get(
-      focal_proposal.proposal_id, raw_classifications
-  )
-  classifications = {
-      stmt_id: stance_classifier.ClassifiedStatement(
-          statement_id=stmt_id,
-          stance=stance_classifier.normalize_stance_label(raw_label),
-      )
-      for stmt_id, raw_label in proposal_ratings.items()
-  }
 
   explicit_specs: list[SegmentSpec] | None = None
   segmentation_context = ""
   if args.segment_specs_json:
-    with open(args.segment_specs_json, "r") as f:
+    with open(args.segment_specs_json, "r", encoding="utf-8") as f:
       explicit_specs, segmentation_context = load_segment_specs(f)
 
   participants_df = pd.read_csv(args.participants_csv)
@@ -2007,64 +2122,84 @@ def main() -> None:
   segment_counts = compute_segment_counts(
       participant_to_segments, resolved_specs
   )
-  partitioned = partition_statements_by_segment_and_stance(
-      statements=statements,
-      classifications=classifications,
-      participant_to_segments=participant_to_segments,
-      segments=resolved_specs,
-  )
 
   structure = SegmentViewStructure(args.structure)
-  model = (
-      None
-      if structure == SegmentViewStructure.FLAT_QUOTES
-      else model_factory.get_model(args.model)
-  )
+  active_model = model
+  if active_model is None and structure != SegmentViewStructure.FLAT_QUOTES:
+    active_model = model_factory.get_model(args.model)
 
-  async def _render() -> str:
-    subtrees = None
-    worldviews = None
-    if structure in (
-        SegmentViewStructure.SUBTREE_ALL_QUOTES,
-        SegmentViewStructure.SUBTREE_TOP_QUOTES,
-    ):
-      assert model is not None
-      subtrees = await build_segment_subtrees(
-          model=model,
-          focal_proposal=focal_proposal,
-          segments=resolved_specs,
-          segment_stance_statements=partitioned,
-          segmentation_context=segmentation_context,
-          max_concurrent_calls=args.max_concurrent_calls,
+  if args.proposal_json is not None:
+    with open(args.proposal_json, "r", encoding="utf-8") as f:
+      prop_data = json.load(f)
+    targets = [(
+        stance_classifier.parse_proposal_dict(prop_data),
+        pathlib.Path(args.output),
+        True,
+    )]
+  else:
+    proposals = load_proposal_slate(args.proposal_slate)
+    out_dir = pathlib.Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    targets = [
+        (prop, out_dir / f"{prop.proposal_id}.md", False) for prop in proposals
+    ]
+
+  # Pre-validate classifications for all target proposals before spending LLM
+  # calls so missing proposal IDs fail fast.
+  prepared_targets: list[
+      tuple[
+          stance_classifier.Proposal,
+          pathlib.Path,
+          dict[str, stance_classifier.ClassifiedStatement],
+      ]
+  ] = [
+      (
+          focal_proposal,
+          out_path,
+          _extract_proposal_classifications(
+              raw_classifications,
+              focal_proposal.proposal_id,
+              allow_flat_fallback=allow_flat,
+          ),
       )
-    elif structure == SegmentViewStructure.WORLDVIEW_SYNTHESIS:
-      assert model is not None
-      worldviews = await synthesize_all_segment_worldviews(
-          model=model,
+      for focal_proposal, out_path, allow_flat in targets
+  ]
+
+  async def _render_and_write_all() -> list[pathlib.Path]:
+    written_paths: list[pathlib.Path] = []
+    for focal_proposal, out_path, classifications in prepared_targets:
+      rendered = await synthesize_proposal_view(
           focal_proposal=focal_proposal,
+          statements=statements,
+          classifications=classifications,
+          participant_to_segments=participant_to_segments,
           segments=resolved_specs,
           segment_counts=segment_counts,
-          segment_stance_statements=partitioned,
+          structure=structure,
           segmentation_context=segmentation_context,
+          model=active_model,
           max_concurrent_calls=args.max_concurrent_calls,
       )
-    return format_segment_conditioned_view(
-        structure=structure,
-        segments=resolved_specs,
-        segment_stance_statements=partitioned,
-        segment_counts=segment_counts,
-        segmentation_context=segmentation_context,
-        segment_subtrees=subtrees,
-        worldviews=worldviews,
-    )
+      out_path.parent.mkdir(parents=True, exist_ok=True)
+      out_path.write_text(rendered, encoding="utf-8")
+      logging.info("Saved segment synthesis view to %s", out_path)
+      written_paths.append(out_path)
+    return written_paths
 
-  rendered = asyncio.run(_render())
-  output_dir = os.path.dirname(args.output)
-  if output_dir:
-    os.makedirs(output_dir, exist_ok=True)
-  with open(args.output, "w") as f:
-    f.write(rendered)
-  logging.info("Saved segment synthesis view to %s", args.output)
+  return asyncio.run(_render_and_write_all())
+
+
+def main(argv: abc.Sequence[str] | None = None) -> None:
+  """Command-line entry point for segment-conditioned worldview synthesis."""
+  parser = build_arg_parser()
+  args = parser.parse_args(argv)
+  if args.proposal_json is not None and args.output is None:
+    parser.error("--output is required when using --proposal_json.")
+  if args.proposal_slate is not None and args.output_dir is None:
+    parser.error("--output_dir is required when using --proposal_slate.")
+
+  logging.basicConfig(level=logging.INFO)
+  run_cli(args)
 
 
 if __name__ == "__main__":
