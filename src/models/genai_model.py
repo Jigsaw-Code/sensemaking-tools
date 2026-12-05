@@ -111,6 +111,25 @@ COMPLETED_BATCH_JOB_STATES = frozenset({
 })
 
 
+def _extract_non_thought_parts(candidate: Any) -> list[Any]:
+  """Returns candidate content parts excluding internal thinking traces.
+
+  Thinking models such as ``gemma-4-31b-it`` can return one or more parts with
+  ``part.thought is True`` before the final answer part. Using strict identity
+  comparison (``is not True``) avoids misclassifying ``None`` attributes or
+  truthy test doubles as thought parts.
+
+  Args:
+    candidate: A single generation candidate from a ``google.genai`` response.
+
+  Returns:
+    Ordered list of non-thought content parts.
+  """
+  content = getattr(candidate, "content", None)
+  parts = getattr(content, "parts", None) or []
+  return [part for part in parts if getattr(part, "thought", None) is not True]
+
+
 class GenaiModel(BaseModel):
   """A wrapper around the Google Generative AI API."""
 
@@ -1168,14 +1187,18 @@ class GenaiModel(BaseModel):
         return {"error": response.prompt_feedback}
 
       candidate = response.candidates[0]
+      non_thought_parts = _extract_non_thought_parts(candidate)
 
-      if (
-          candidate.content.parts
-          and hasattr(candidate.content.parts[0], "function_call")
-          and candidate.content.parts[0].function_call
-          and candidate.content.parts[0].function_call.name
-      ):
-        function_call = candidate.content.parts[0].function_call
+      function_call = next(
+          (
+              part.function_call
+              for part in non_thought_parts
+              if getattr(part, "function_call", None)
+              and getattr(part.function_call, "name", None)
+          ),
+          None,
+      )
+      if function_call is not None:
         return {
             "function_name": function_call.name,
             "function_args": json_format.MessageToDict(function_call.args),
@@ -1207,10 +1230,13 @@ class GenaiModel(BaseModel):
             "token_count": candidate.token_count,
         }
 
+      response_text = "".join(
+          part.text
+          for part in non_thought_parts
+          if isinstance(getattr(part, "text", None), str)
+      )
       return {
-          "text": (
-              candidate.content.parts[0].text if candidate.content.parts else ""
-          ),
+          "text": response_text,
           "total_token_count": response.usage_metadata.total_token_count,
           "prompt_token_count": response.usage_metadata.prompt_token_count,
           "candidates_token_count": (

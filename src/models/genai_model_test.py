@@ -198,6 +198,135 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
     self.assertEqual(result['thoughts_token_count'], 1)
     self.assertIsNone(result['error'])
 
+  def test_call_gemini_skips_thought_parts(self, mock_genai_client):
+    """Tests that thought=True parts are excluded from extracted text."""
+    mock_client_instance = mock_genai_client.return_value
+    mock_client_instance.aio.models.generate_content = mock.AsyncMock()
+
+    thought_part = mock.MagicMock(
+        thought=True, text='* Step 1: internal reasoning', function_call=None
+    )
+    answer_part = mock.MagicMock(
+        thought=None, text='1. Final answer', function_call=None
+    )
+    mock_candidate = mock.MagicMock()
+    mock_candidate.finish_reason.name = 'STOP'
+    mock_candidate.content.parts = [thought_part, answer_part]
+
+    mock_response = mock.MagicMock()
+    mock_response.candidates = [mock_candidate]
+    mock_response.usage_metadata.total_token_count = 100
+    mock_response.usage_metadata.prompt_token_count = 20
+    mock_response.usage_metadata.candidates_token_count = 30
+    mock_response.usage_metadata.tool_use_prompt_token_count = 0
+    mock_response.usage_metadata.thoughts_token_count = 50
+    mock_client_instance.aio.models.generate_content.return_value = (
+        mock_response
+    )
+
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='gemma-4-31b-it'
+    )
+    result = asyncio.run(model.call_gemini(prompt='test', run_name='test_run'))
+
+    self.assertEqual(result['text'], '1. Final answer')
+    self.assertIsNone(result['error'])
+
+  def test_call_gemini_joins_multiple_non_thought_parts(
+      self, mock_genai_client
+  ):
+    """Tests that multiple non-thought text parts are concatenated in order."""
+    mock_client_instance = mock_genai_client.return_value
+    mock_client_instance.aio.models.generate_content = mock.AsyncMock()
+
+    parts = [
+        mock.MagicMock(thought=True, text='reasoning', function_call=None),
+        mock.MagicMock(thought=False, text='Hello ', function_call=None),
+        mock.MagicMock(thought=None, text='world', function_call=None),
+    ]
+    mock_candidate = mock.MagicMock()
+    mock_candidate.finish_reason.name = 'STOP'
+    mock_candidate.content.parts = parts
+
+    mock_response = mock.MagicMock()
+    mock_response.candidates = [mock_candidate]
+    mock_client_instance.aio.models.generate_content.return_value = (
+        mock_response
+    )
+
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='gemma-4-31b-it'
+    )
+    result = asyncio.run(model.call_gemini(prompt='test', run_name='test_run'))
+
+    self.assertEqual(result['text'], 'Hello world')
+    self.assertIsNone(result['error'])
+
+  def test_call_gemini_only_thought_parts_returns_empty_text(
+      self, mock_genai_client
+  ):
+    """Tests that responses with only thought parts do not leak thoughts."""
+    mock_client_instance = mock_genai_client.return_value
+    mock_client_instance.aio.models.generate_content = mock.AsyncMock()
+
+    thought_only = mock.MagicMock(
+        thought=True, text='internal thoughts only', function_call=None
+    )
+    mock_candidate = mock.MagicMock()
+    mock_candidate.finish_reason.name = 'STOP'
+    mock_candidate.content.parts = [thought_only]
+
+    mock_response = mock.MagicMock()
+    mock_response.candidates = [mock_candidate]
+    mock_client_instance.aio.models.generate_content.return_value = (
+        mock_response
+    )
+
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='gemma-4-31b-it'
+    )
+    result = asyncio.run(model.call_gemini(prompt='test', run_name='test_run'))
+
+    self.assertEqual(result['text'], '')
+    self.assertIsNone(result['error'])
+
+  @mock.patch('src.models.genai_model.json_format.MessageToDict')
+  def test_call_gemini_function_call_after_thought_part(
+      self, mock_msg_to_dict, mock_genai_client
+  ):
+    """Tests extracting a function_call part that follows a thought part."""
+    mock_msg_to_dict.return_value = {'arg': 'val'}
+    mock_client_instance = mock_genai_client.return_value
+    mock_client_instance.aio.models.generate_content = mock.AsyncMock()
+
+    thought_part = mock.MagicMock(
+        thought=True, text='deciding which tool to call', function_call=None
+    )
+    fn_call = mock.MagicMock()
+    fn_call.name = 'my_tool'
+    fn_call.args = mock.MagicMock()
+    fn_part = mock.MagicMock(thought=None, text=None, function_call=fn_call)
+
+    mock_candidate = mock.MagicMock()
+    mock_candidate.finish_reason.name = 'STOP'
+    mock_candidate.content.parts = [thought_part, fn_part]
+
+    mock_response = mock.MagicMock()
+    mock_response.candidates = [mock_candidate]
+    mock_client_instance.aio.models.generate_content.return_value = (
+        mock_response
+    )
+
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='gemma-4-31b-it'
+    )
+    result = asyncio.run(model.call_gemini(prompt='test', run_name='test_run'))
+
+    self.assertEqual(result['function_name'], 'my_tool')
+    self.assertEqual(result['function_args'], {'arg': 'val'})
+    self.assertEqual(result['text'], '')
+    self.assertIsNone(result['error'])
+
   def test_call_gemini_safety_failure(self, mock_genai_client):
     """Tests an API call blocked due to safety reasons."""
     mock_client_instance = mock_genai_client.return_value
