@@ -15,8 +15,6 @@ module.exports = (env, argv) => {
   const config = {
     entry: {
       app: path.resolve(__dirname, `${src}/app/app.ts`),
-      core_init: path.resolve(__dirname, `${src}/app/core/core-init.ts`),
-      core_defer: path.resolve(__dirname, `${src}/app/core/core-defer.ts`),
     },
   };
 
