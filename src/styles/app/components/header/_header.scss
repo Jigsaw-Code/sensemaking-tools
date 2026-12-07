@@ -60,6 +60,10 @@
       margin-inline-start: 24px;
     }
   }
+
+  .app-header__bar--mobile & {
+    margin-inline-start: 16px;
+  }
 }
 
 .app-header__logo-link {
