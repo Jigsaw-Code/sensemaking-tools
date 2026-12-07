@@ -186,10 +186,6 @@ module.exports = (env, argv) => {
           to: path.resolve(__dirname, `${dest}`),
         },
         {
-          from: path.resolve(__dirname, `${src}/sitemap.xml`),
-          to: path.resolve(__dirname, `${dest}`),
-        },
-        {
           from: path.resolve(__dirname, `${src}/manifest.json`),
           to: path.resolve(__dirname, `${dest}`),
         },
