@@ -50,7 +50,7 @@ Dataset Creation
 ----------------
 The default benchmark CSV
 (``src/evals/benchmarks/wedding_music_bridging_quotes.csv``) is a synthetic
-70-quote dataset authored with Gemini/Jetski to mirror the wedding music
+70-quote dataset authored with Gemini to mirror the wedding music
 scenario (3 topics and 7 opinions, 10 quotes per opinion). Within every
 opinion, quotes follow a fixed distribution across 7 controlled rhetorical
 archetypes spanning ordinal tiers 0–3:
