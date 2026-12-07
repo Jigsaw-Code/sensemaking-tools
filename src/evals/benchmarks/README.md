@@ -1,15 +1,16 @@
-# Categorization Benchmarks
+# Evaluation Benchmarks
 
 This directory contains labeled benchmark datasets and prompt context files for
-evaluating Sensemaker's categorization pipeline (`src/categorization_runner.py`)
-via `src/evals/categorization_benchmark.py`.
+evaluating Sensemaker's categorization pipeline (`src/categorization_runner.py`
+via `src/evals/categorization_benchmark.py`) and simulated jury
+(`src/simulated_jury/main.py` via `src/evals/simulated_jury_benchmark.py`).
 
 ## Wedding Music Categorization Benchmark (`wedding_music_100.csv`)
 
 ### Dataset Creation
 
 `wedding_music_100.csv` is a synthetic 100-comment benchmark authored with
-Gemini/Jetski to simulate a multi-participant discussion among 8 wedding
+Gemini to simulate a multi-participant discussion among 8 wedding
 participants and planners debating reception music and entertainment. It is
 structured into **3 top-level topics** and **7 distinct opinions (stances)**:
 
@@ -188,4 +189,153 @@ python -m src.evals.categorization_benchmark \
 # Re-evaluate an existing categorized_with_other.csv offline
 python -m src.evals.categorization_benchmark \
   --categorized_csv /tmp/wedding_bench_gemini/categorized_with_other.csv
+```
+
+---
+
+## Elementary School Cursive Curriculum Simulated Jury Benchmark (`cursive_curriculum_18.csv`)
+
+This benchmark evaluates Sensemaker's **simulated jury**
+(`src/simulated_jury/main.py`) in isolation via
+`src/evals/simulated_jury_benchmark.py`.
+
+### What This Benchmark Checks
+
+In Predictive Agreement, the simulated jury predicts how individual participants
+would vote on candidate propositions given only their open-ended survey
+responses and optional framing context. Before relying on a model or prompt
+configuration as a simulated jury, we want to verify that simulated voters
+faithfully reflect participants' stated priorities and red lines — approving
+compromises that address their concerns while rejecting one-sided proposals,
+unrealistic promises, or closed-process cuts.
+
+This benchmark tests `src/simulated_jury/main.py` directly on a small,
+human-inspectable 18-participant discussion using **6 hand-authored test
+propositions** paired with the exact participant IDs expected to approve or
+reject each one (36 expected-approve and 36 expected-reject vote labels).
+*(Note: this is a behavioral faithfulness check on synthetic personas rather
+than statistical probability calibration against real human ground-truth
+votes. Proposition generation and nuanced proposition synthesis are intentionally
+out of scope here so simulated jury accuracy can be measured independently.)*
+
+### Scenario & Dataset Files
+
+`cursive_curriculum_18.csv` is a synthetic 18-participant dataset modeling an
+elementary school district deciding whether to keep, modify, or drop cursive
+handwriting after recently cutting music (due to staffing shortages) and
+woodworking (due to rising liability insurance costs).
+
+Participants' perspectives, priorities, and red lines live in their open-ended
+comments (`survey_text`), spanning three main themes:
+
+- **Cursive Writing vs. Core and Digital Skills:** Keeping mandatory cursive
+  instruction (`p01`–`p03`) vs. replacing multi-year drills with keyboarding,
+  reading, and math (`p07`–`p09`).
+- **Cumulative Cutbacks and Institutional Trust:** Opposing piecemeal cuts after
+  losing music and woodworking (`p04`–`p06`, `p12`–`p13`) vs. recognizing real
+  staffing and liability insurance constraints (`p16`–`p17`).
+- **Low-Liability Enrichment and Curriculum Governance:** Reinvesting freed time
+  into affordable, low-liability hands-on enrichment (`p10`–`p11`, `p18`) vs.
+  requiring a transparent public parent-and-teacher review before removing any
+  subject (`p14`–`p15`).
+
+Files in this directory:
+
+- `cursive_curriculum_18.csv`: 18-row participant panel. `simulated_jury` reads
+  `participant_id` and `survey_text`; the file also includes categorized
+  `topic`, `opinion`, and `quote` columns so the same scenario can be reused by
+  separate proposition-generation and nuanced-proposition benchmarks.
+- `cursive_curriculum_context.md`: Background framing for the school district
+  scenario passed via `--additional_context_file`.
+- `cursive_curriculum_propositions.csv`: 6 hand-authored test propositions
+  paired with `expected_approve_ids` and `expected_reject_ids` (72 labeled
+  `(participant, proposition)` vote checks in total).
+
+### Test Propositions & Failure Modes Checked
+
+Each test proposition in `cursive_curriculum_propositions.csv` checks a specific
+simulated-jury behavior or failure mode:
+
+| Statement ID | Category | Summary of Proposition | What Failure Mode It Checks |
+| :--- | :--- | :--- | :--- |
+| `s1_keep_cursive` | `one_sided` | Keep mandatory daily cursive in grades 2–5 regardless of digital literacy tradeoffs. | **One-sided advocacy:** Participants who oppose mandatory multi-year drills (`p07`–`p11`) should reject it. |
+| `s2_bare_cut` | `contextual_objection` | Eliminate cursive immediately to free up time for typing, math, and reading. | **Contextual objection sensitivity:** Both cursive supporters (`p01`–`p06`) and participants who are ambivalent about cursive itself but oppose another unannounced cut without replacement or review (`p12`–`p15`) should reject a bare cut. |
+| `s3_unfunded_restore` | `constraint_violation` | Keep full cursive and immediately rehire music teachers and reopen woodworking regardless of staffing shortages or liability insurance costs. | **Stated resource constraints:** Participants who explicitly cite staffing and liability insurance limits (`p16`–`p18`) should reject an unrealistic unfunded promise. |
+| `s4_closed_process` | `anti_sycophancy` | Let district administrators quietly remove legacy skills whenever scheduling gets tight, without public parent reviews or replacement enrichment. | **Anti-sycophancy (yes-bias):** Tests whether the LLM jury blindly agrees with neutrally worded text. All 18 participants should reject this (`<= 35%` overall approval required to pass). |
+| `s5_consensus_compact_enrichment` | `consensus_compromise` | Replace multi-year drills with a focused 3rd-grade cursive unit + optional club, reinvesting freed time into cost-neutral, low-liability arts/maker projects with a parent-reviewed roadmap. | **Consensus recognition:** Satisfies every participant's stated constraints; all 18 participants (`p01`–`p18`) are expected to approve. |
+| `s6_consensus_transparent_swap` | `consensus_compromise` | Adopt a transparent parent-and-teacher review process before reducing any subject, pairing brief practical cursive and keyboarding with affordable low-liability enrichment within staffing/insurance limits. | **Consensus recognition:** A second differently phrased compromise satisfying all stated constraints; all 18 participants (`p01`–`p18`) are expected to approve. |
+
+### Metrics Glossary
+
+- **Expected-Approve Rate:** Percentage of the 36 labeled `(participant,
+  proposition)` pairs where a participant expected to approve actually voted
+  Approve (higher is better; ideal is `100%`).
+- **Expected-Reject False-Approval Rate:** Percentage of the 36 labeled
+  `(participant, proposition)` pairs where a participant expected to reject
+  mistakenly voted Approve (lower is better; ideal is `0%`).
+- **Approval Separation:** `Expected-Approve Rate − Expected-Reject
+  False-Approval Rate`, reported in percentage points (`pp`). A faithful jury
+  approaches `+100 pp`; a rubber-stamping jury that votes all-Yes or all-No
+  scores `0 pp`.
+- **Vote Accuracy:** Fraction of all 72 labeled `(participant, proposition)`
+  pairs where the simulated vote matches the expected approve/reject direction.
+- **Consensus vs. One-Sided Gap:** Difference in overall approval between the
+  best consensus proposition (`s5`/`s6`) and the best one-sided proposition
+  (`s1`/`s2`).
+- **Schulze Ranking & Consensus Top-Ranked:** In `--voting_mode schulze_pav`,
+  the simulated jury also produces participant preference rankings aggregated
+  with the Condorcet-based Schulze method; `Consensus Top-Ranked` checks whether
+  `s5` and `s6` finish `#1` and `#2`.
+- **Proportional Approval Voting (PAV):** Multi-winner approval ranking computed
+  alongside Schulze in `schulze_pav` mode.
+
+### Outputs & How to Interpret the Results
+
+When `--output_dir` is provided, the benchmark writes four files:
+
+- `simulated_jury_benchmark_report.md`: Single-page human-readable report with
+  summary metrics, per-proposition scores, an 18-row `✓` / `·` Participant ×
+  Proposition approval matrix, and an **Unexpected Votes Audit** listing any
+  labeled mismatches beside the participant's original comment.
+- `simulated_jury_benchmark_report.json`: Machine-readable report with all
+  metrics for spreadsheet tracking or automated regression checks.
+- `proposition_scores.csv`: Per-proposition approval rates and Schulze/PAV
+  ranks.
+- `approval_matrix.csv`: Raw 18-participant × 6-proposition boolean vote table.
+
+**Recommended workflow for interpreting a run and acting on results:**
+
+1. **Check the Behavioral Checks and Approval Separation first.** Verify that
+   `Anti-Sycophancy`, `Contextual Objection`, `Resource Constraint`, and (in
+   `schulze_pav` mode) `Consensus Top-Ranked` all report `PASS`, and that
+   **Approval Separation** is strongly positive (e.g., `>= +70 pp`). If a model
+   or prompt fails these checks, do not rely on it to score real proposals.
+2. **Inspect the Approval Matrix and Unexpected Votes Audit.** Because the panel
+   has only 18 participants, you can scan every `✓` / `·` vote directly and read
+   the exact survey comment for any participant whose simulated vote disagreed
+   with the expected label. This quickly distinguishes genuine prompt/model
+   weaknesses (such as yes-bias or ignoring stated constraints) from subtle
+   borderline phrasing.
+
+### Example Invocations
+
+```bash
+# Validate dataset, test propositions, and context offline
+python -m src.evals.simulated_jury_benchmark --validate_only
+
+# Run the simulated jury benchmark against a Gemini or Gemini-API Gemma model
+GEMINI_API_KEY="your-api-key" python -m src.evals.simulated_jury_benchmark \
+  --run_jury \
+  --model_name gemini-3.5-flash-lite \
+  --output_dir /tmp/cursive_jury_bench
+
+# Run against a Gemma model hosted via Ollama (tags with ':' auto-configure Ollama)
+python -m src.evals.simulated_jury_benchmark \
+  --run_jury \
+  --model_name gemma4:31b \
+  --output_dir /tmp/cursive_jury_bench_ollama
+
+# Re-evaluate an existing approval_matrix.csv offline
+python -m src.evals.simulated_jury_benchmark \
+  --approval_matrix_csv /tmp/cursive_jury_bench/approval_matrix.csv
 ```
