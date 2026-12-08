@@ -17,7 +17,7 @@ import re
 import json
 import logging
 import string
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 from enum import Enum
 from src.models import genai_model
 
@@ -40,6 +40,53 @@ def find_prefix_num(row: pd.Series, prefix: str) -> str | None:
   return None
 
 
+_OPENING_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?", re.IGNORECASE)
+_CLOSING_FENCE_RE = re.compile(r"\n?```\s*$")
+
+
+def _loads_json_payload(response_data: str) -> Any:
+  """Parses a JSON payload, tolerating markdown fences and trailing text.
+
+  Some models (such as ``gemma-4-31b-it`` under JSON-schema decoding) emit a
+  valid JSON array followed by a lone closing markdown fence or surround the
+  array with markdown fences or brief commentary.
+
+  Args:
+    response_data: Raw text returned by the generative model.
+
+  Returns:
+    Parsed Python object from JSON.
+
+  Raises:
+    json.JSONDecodeError: If no valid JSON payload can be decoded.
+  """
+  stripped = response_data.strip()
+  try:
+    return json.loads(stripped)
+  except json.JSONDecodeError as initial_error:
+    unfenced = _OPENING_FENCE_RE.sub("", stripped)
+    unfenced = _CLOSING_FENCE_RE.sub("", unfenced).strip()
+    if unfenced != stripped:
+      try:
+        return json.loads(unfenced)
+      except json.JSONDecodeError:
+        pass
+
+    decoder = json.JSONDecoder()
+    search_start = 0
+    while True:
+      bracket_pos = unfenced.find("[", search_start)
+      if bracket_pos == -1:
+        break
+      try:
+        parsed, _ = decoder.raw_decode(unfenced, bracket_pos)
+        return parsed
+      except json.JSONDecodeError:
+        search_start = bracket_pos + 1
+
+    raise initial_error
+
+
 # Parsers
 def parse_proposition_response_json_reasoning(
     response_data: str | dict, _: genai_model.Job
@@ -57,10 +104,10 @@ def parse_proposition_response_json_reasoning(
   """
   try:
     if isinstance(response_data, dict):
-      response_data = response_data.get("text", "")
+      response_data = response_data.get("text") or ""
 
     # Load the JSON string into a Python list of dictionaries
-    data = json.loads(response_data)
+    data = _loads_json_payload(response_data)
 
     # Check if the loaded data is a list and is not empty
     if not isinstance(data, list) or not data:
@@ -83,31 +130,31 @@ def parse_proposition_response_json_reasoning(
 
 
 def parse_proposition_response_json(
-    resp: dict, _: genai_model.Job
+    resp: str | dict, _: genai_model.Job
 ) -> pd.DataFrame:
   """
   Parses a JSON string containing a list of proposition responses into a pandas
   DataFrame.
 
   Args:
-    resp: The response dictionary from the model, containing the JSON string
-      in the 'text' key.
+    resp: The JSON string or response dictionary from the model containing the
+      JSON string in the 'text' key.
 
   Returns:
-    A pandas DataFrame with 'proposition', 'r1_rids', and 'r2_rids' columns.
+    A pandas DataFrame with a 'proposition' column.
     Returns an empty DataFrame if the input is invalid or empty.
   """
-  response_data = resp["text"]
   try:
-    # Load the JSON string into a Python list of dictionaries
-    data = json.loads(response_data)
+    response_data = resp.get("text") or "" if isinstance(resp, dict) else resp
+    # Load the JSON string into a Python list of propositions
+    data = _loads_json_payload(response_data)
 
     # Check if the loaded data is a list and is not empty
     if not isinstance(data, list) or not data:
       logging.warning("JSON string did not contain a non-empty list.")
       return pd.DataFrame(columns=["proposition"])
 
-    # Convert the list of dictionaries to a pandas DataFrame
+    # Convert the list of strings to a pandas DataFrame
     # Ensure only 'proposition' column is included
     parsed_df = pd.DataFrame({"proposition": data})
     return parsed_df[["proposition"]]

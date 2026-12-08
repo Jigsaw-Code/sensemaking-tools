@@ -90,6 +90,56 @@ class PromptsUtilTest(unittest.TestCase):
         ).empty
     )
 
+  def test_parse_proposition_response_tolerates_fences_and_trailing_text(self):
+    """Tests parsing JSON arrays with markdown fences or trailing text."""
+    expected_plain = pd.DataFrame({'proposition': ['prop 1', 'prop 2']})
+    # Lone trailing fence (observed from gemma-4-31b-it under JSON schema).
+    lone_trailing_fence = '[\n  "prop 1",\n  "prop 2"\n]\n```'
+    pd.testing.assert_frame_equal(
+        prompts_util.parse_proposition_response_json(
+            {'text': lone_trailing_fence}, None
+        ),
+        expected_plain,
+    )
+    # Full ```json ... ``` markdown fence.
+    full_fence = '```json\n["prop 1", "prop 2"]\n```'
+    pd.testing.assert_frame_equal(
+        prompts_util.parse_proposition_response_json(
+            {'text': full_fence}, None
+        ),
+        expected_plain,
+    )
+    # Preamble and trailing commentary surrounding a JSON array.
+    wrapped_text = 'Here are the statements:\n["prop 1", "prop 2"]\nDone.'
+    pd.testing.assert_frame_equal(
+        prompts_util.parse_proposition_response_json(
+            {'text': wrapped_text}, None
+        ),
+        expected_plain,
+    )
+    # Fenced non-list JSON object must still be rejected.
+    fenced_obj = '```json\n{"items": ["prop 1"]}\n```'
+    self.assertTrue(
+        prompts_util.parse_proposition_response_json(
+            {'text': fenced_obj}, None
+        ).empty
+    )
+
+    # Reasoning parser with lone trailing fence.
+    expected_reasoning = pd.DataFrame({
+        'proposition': ['prop 1'],
+        'reasoning': ['reason 1'],
+    })
+    reasoning_trailing_fence = (
+        '[\n  {"statement": "prop 1", "reasoning": "reason 1"}\n]\n```'
+    )
+    pd.testing.assert_frame_equal(
+        prompts_util.parse_proposition_response_json_reasoning(
+            {'text': reasoning_trailing_fence}, None
+        ),
+        expected_reasoning,
+    )
+
   def test_extract_reusable_strings_ranking(self):
     df = pd.DataFrame({
         'ranking_1_q_1': ['Opinion A'],
