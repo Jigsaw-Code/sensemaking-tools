@@ -28,7 +28,7 @@
 			{{^logo}}
 				<div class="hed">{{i18n.meta.titlePrefix}}</div>
 			{{/logo}}
-			<button class="button-menu"><img inline src="svg/hamburger.svg" alt="{{i18n.meta.openMenuAlt}}"></button>
+			<button class="button-menu"><img inline src="svg/material-icons/hamburger.svg" alt="{{i18n.meta.openMenuAlt}}"></button>
 		</div>
 	</header>
 	
@@ -37,7 +37,7 @@
 		<aside class="sidebar">
 			<nav>
 				<div class="sidebar-inner sidebar-inner--full-report is-active">
-					<a href="#executive-summary" class="button standalone-item is-active"><img inline src="svg/star.svg" alt="" role="presentation">{{i18n.nav.executiveSummary}}</a>
+					<a href="#executive-summary" class="button standalone-item is-active"><img inline src="svg/material-icons/star.svg" alt="" role="presentation">{{i18n.nav.executiveSummary}}</a>
 					<p>{{i18n.nav.conversationTopics}}</p>
 					<ul>
 						{{#topics}}
@@ -47,7 +47,7 @@
 				</div>
 				{{#hasPredicted}}
 				<div class="sidebar-inner sidebar-inner--predicted-agreement">
-					<a href="#predicted-agreement-summary" class="button standalone-item is-active"><img inline src="svg/predict.svg" alt="" role="presentation">{{i18n.nav.predictedAgreement}}</a>
+					<a href="#predicted-agreement-summary" class="button standalone-item is-active"><img inline src="svg/material-icons/predict.svg" alt="" role="presentation">{{i18n.nav.predictedAgreement}}</a>
 					<p>{{i18n.nav.conversationTopics}}</p>
 					<ul>
 						{{#predicted.topics}}
@@ -67,11 +67,11 @@
 					<div class="content-toggle">
 						<div class="content-toggle-inner">
 							<button class="content-toggle-btn is-active" data-target="full-report">
-								<img inline src="svg/check.svg" alt="" role="presentation">
+								<img inline src="svg/material-icons/check.svg" alt="" role="presentation">
 								{{i18n.tabs.fullReport}}
 							</button>
 							<button class="content-toggle-btn" data-target="predicted-agreement">
-								<img inline src="svg/check.svg" alt="" role="presentation">
+								<img inline src="svg/material-icons/check.svg" alt="" role="presentation">
 								{{i18n.tabs.predictedAgreement}}
 							</button>
 						</div>
@@ -83,13 +83,13 @@
 						<section>
 							<header>
 								<h2 id="executive-summary-title">{{i18n.executiveSummary.title}}</h2>
-								<button class="button-share" data-id="executive-summary" data-text="{{i18n.executiveSummary.title}}"><img inline src="svg/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
+								<button class="button-share" data-id="executive-summary" data-text="{{i18n.executiveSummary.title}}"><img inline src="svg/material-icons/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
 							</header>
 							<hr>
 							<ul class="summary-stats">
-								<li><span class="badge"><img inline src="svg/group.svg" alt="" role="presentation"></span><span class="text"><strong>{{totalParticipantsFormatted}}</strong> {{i18n.executiveSummary.totalParticipants}}</span></li>
-								<li><span class="badge"><img inline src="svg/list_alt.svg" alt="" role="presentation"></span><span class="text"><strong>{{topicsIdentifiedFormatted}}</strong> {{i18n.executiveSummary.topicsIdentified}}</span></li>
-								<li><span class="badge"><img inline src="svg/thumbs.svg" alt="" role="presentation"></span><span class="text"><strong>{{opinionsIdentifiedFormatted}}</strong> {{i18n.executiveSummary.opinionsIdentified}}</span></li>
+								<li><span class="badge"><img inline src="svg/material-icons/group.svg" alt="" role="presentation"></span><span class="text"><strong>{{totalParticipantsFormatted}}</strong> {{i18n.executiveSummary.totalParticipants}}</span></li>
+								<li><span class="badge"><img inline src="svg/material-icons/list_alt.svg" alt="" role="presentation"></span><span class="text"><strong>{{topicsIdentifiedFormatted}}</strong> {{i18n.executiveSummary.topicsIdentified}}</span></li>
+								<li><span class="badge"><img inline src="svg/material-icons/thumbs.svg" alt="" role="presentation"></span><span class="text"><strong>{{opinionsIdentifiedFormatted}}</strong> {{i18n.executiveSummary.opinionsIdentified}}</span></li>
 							</ul>
 							{{#executiveSummary}}
 							<p>{{{.}}}</p>
@@ -101,7 +101,7 @@
 						<section id="participant-overview">
 							<header>
 								<h2>{{i18n.sections.participantOverview}}</h2>
-								<button class="button-share" data-id="participant-overview" data-text="{{i18n.sections.participantOverview}}"><img inline src="svg/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
+								<button class="button-share" data-id="participant-overview" data-text="{{i18n.sections.participantOverview}}"><img inline src="svg/material-icons/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
 							</header>
 							<hr>
 							<div id="participant-overview-chart" class="demographic-chart"></div>
@@ -112,13 +112,13 @@
 						<section id="conversation-overview">
 							<header>
 								<h2>{{i18n.sections.conversationOverview}}</h2>
-								<button class="button-share" data-id="conversation-overview" data-text="{{i18n.sections.conversationOverview}}"><img inline src="svg/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
+								<button class="button-share" data-id="conversation-overview" data-text="{{i18n.sections.conversationOverview}}"><img inline src="svg/material-icons/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
 							</header>
 							<hr>
 							<p>{{{conversationOverviewLead}}}</p>
 							
 							<div class="toggle-container">{{#hasDemographics}}
-								<button class="button-filter-compare"><img inline src="svg/filter.svg" alt="" role="presentation"><span>{{i18n.sections.filterCompare}}</span></button>{{/hasDemographics}}{{#hasToggle}}
+								<button class="button-filter-compare"><img inline src="svg/material-icons/filter.svg" alt="" role="presentation"><span>{{i18n.sections.filterCompare}}</span></button>{{/hasDemographics}}{{#hasToggle}}
 								<fieldset class="toggle-group">
 									<legend class="sr-only">{{i18n.sections.toggleViewLegend}}</legend>
 									
@@ -138,7 +138,7 @@
 						<section>
 							<header>
 								<h2 id="topic-{{topicID}}-title" class="topic-overview-title">{{text}}</h2>
-								<button class="button-share" data-id="topic-{{topicID}}" data-text="{{text}}"><img inline src="svg/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
+								<button class="button-share" data-id="topic-{{topicID}}" data-text="{{text}}"><img inline src="svg/material-icons/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
 							</header>
 							<div class="topic-overview">
 								<div class="topic-overview-stats">
@@ -182,7 +182,7 @@
 										</div>	
 										{{#viewAllQuotes}}
 										<div class="topic-opinion-view-all">
-											<button class="button-quotes" data-id="{{fullID}}"><img inline src="svg/eye.svg" alt="" role="presentation"><span>{{#hasDemographics}}{{i18n.sections.viewAllQuotesAndDemographics}}{{/hasDemographics}}{{^hasDemographics}}{{i18n.sections.viewAllQuotes}}{{/hasDemographics}}</span></button>
+											<button class="button-quotes" data-id="{{fullID}}"><img inline src="svg/material-icons/eye.svg" alt="" role="presentation"><span>{{#hasDemographics}}{{i18n.sections.viewAllQuotesAndDemographics}}{{/hasDemographics}}{{^hasDemographics}}{{i18n.sections.viewAllQuotes}}{{/hasDemographics}}</span></button>
 										</div>
 										{{/viewAllQuotes}}
 									</div>
@@ -199,7 +199,7 @@
 						<section>
 							<header>
 								<h2 id="predicted-agreement-summary-title">{{i18n.predicted.title}}</h2>
-								<button class="button-share" data-id="predicted-agreement-summary" data-text="{{i18n.predicted.title}}"><img inline src="svg/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
+								<button class="button-share" data-id="predicted-agreement-summary" data-text="{{i18n.predicted.title}}"><img inline src="svg/material-icons/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
 							</header>
 							<hr>
 							<p>{{i18n.predicted.description}}</p>
@@ -211,7 +211,7 @@
 						<section id="predicted-{{topicID}}">
 							<header>
 								<h2>{{title}}</h2>
-								<button class="button-share" data-id="predicted-{{topicID}}" data-text="{{i18n.predicted.title}}: {{title}}"><img inline src="svg/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
+								<button class="button-share" data-id="predicted-{{topicID}}" data-text="{{i18n.predicted.title}}: {{title}}"><img inline src="svg/material-icons/share.svg" alt="" role="presentation"><span>{{i18n.sections.share}}</span></button>
 							</header>
 							<hr>
 							<table class="predicted-table">
@@ -274,7 +274,7 @@
 							<div id="drawer-demographics-chart" class="demographic-chart"></div>
 						</div>
 						{{/hasDemographics}}
-						<button class="button-close"><img inline src="svg/x.svg" alt="{{i18n.meta.closeAlt}}"></button>
+						<button class="button-close"><img inline src="svg/material-icons/x.svg" alt="{{i18n.meta.closeAlt}}"></button>
 					</div>
 				</div>
 				{{#hasDemographics}}
@@ -286,10 +286,10 @@
 						<div class="filter-compare-groups"></div>
 						<button class="button-add-group ghost">{{i18n.filterModal.addGroup}}</button>
 						<div class="filter-compare-footer">
-							<button class="button-reset-groups ghost"><img inline src="svg/reset.svg" alt=""> {{i18n.filterModal.reset}}</button>
+							<button class="button-reset-groups ghost"><img inline src="svg/material-icons/reset.svg" alt=""> {{i18n.filterModal.reset}}</button>
 							<button class="button-apply-groups">{{i18n.filterModal.applyFilters}}</button>
 						</div>
-						<button class="button-close"><img inline src="svg/x.svg" alt="{{i18n.meta.closeAlt}}"></button>
+						<button class="button-close"><img inline src="svg/material-icons/x.svg" alt="{{i18n.meta.closeAlt}}"></button>
 					</div>
 				</div>
 				{{/hasDemographics}}
@@ -299,7 +299,7 @@
 				<div class="share-content">
 					<p class="share-title">{{i18n.sections.share}}</p>
 					<p class="share-description">{{i18n.sections.copyLinkToShare}}</p>
-					<div class="share-url"><input id="share-url-input" type="text" readonly dir="ltr" value=""><button class="button-copy" data-copied="{{i18n.sections.copied}}"><img inline src="svg/copy.svg" alt="{{i18n.meta.copyLinkAlt}}"></button></div>
+					<div class="share-url"><input id="share-url-input" type="text" readonly dir="ltr" value=""><button class="button-copy" data-copied="{{i18n.sections.copied}}"><img inline src="svg/material-icons/copy.svg" alt="{{i18n.meta.copyLinkAlt}}"></button></div>
 					<div class="share-close"><button class="button-close-share">{{i18n.sections.close}}</button></div>
 				</div>
 			</div>

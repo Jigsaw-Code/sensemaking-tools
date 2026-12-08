@@ -553,7 +553,7 @@ function createTopicChart() {
           .append("div")
           .attr("class", "topic-group-count")
           .html(
-            `${quotesLabel}${topic.quoteCount < lowSampleThreshold ? `<img src="svg/exclamation.svg" alt="" role="presentation" data-tippy-content="<div class='low-sample'>${lowSampleText}</div>" />` : ""}`,
+            `${quotesLabel}${topic.quoteCount < lowSampleThreshold ? `<img src="svg/material-icons/exclamation.svg" alt="" role="presentation" data-tippy-content="<div class='low-sample'>${lowSampleText}</div>" />` : ""}`,
           );
       });
     });
@@ -743,7 +743,7 @@ function createOpinionChart() {
           .append("div")
           .attr("class", "topic-group-count")
           .html(
-            `${quotesLabel}${count < lowSampleThreshold ? `<img src="svg/exclamation.svg" alt="" role="presentation" data-tippy-content="<div class='low-sample'>${lowSampleText}</div>" />` : ""}`,
+            `${quotesLabel}${count < lowSampleThreshold ? `<img src="svg/material-icons/exclamation.svg" alt="" role="presentation" data-tippy-content="<div class='low-sample'>${lowSampleText}</div>" />` : ""}`,
           );
       });
     });
@@ -1088,7 +1088,7 @@ async function createFilterCompare() {
           `ghost button-delete-group${draftGroups.length <= 1 ? " is-hidden" : ""}`,
         )
         .html(
-          `<img src="svg/trash.svg" alt="" role="presentation"> ${deleteGroupText}`,
+          `<img src="svg/material-icons/trash.svg" alt="" role="presentation"> ${deleteGroupText}`,
         )
         .on("click", () => {
           draftGroups.splice(gi, 1);
