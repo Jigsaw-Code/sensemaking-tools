@@ -370,8 +370,7 @@ def main() -> None:
     decision_model = decision.decision_client()
     if decision_model is not None:
       print(
-          f"Using System One ({decision_model.model}) for moderation"
-          " scoring..."
+          f"Using System One ({decision_model.model}) for moderation scoring..."
       )
     else:
       print(f"Using Gemini ({args.model_name}) for moderation scoring...")

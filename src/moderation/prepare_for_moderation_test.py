@@ -176,7 +176,9 @@ class PrepareForModerationTest(unittest.TestCase):
 
   @patch("src.moderation.prepare_for_moderation.dlp_v2.DlpServiceClient")
   @patch("src.moderation.prepare_for_moderation.ContentScorer")
-  @patch.dict(os.environ, {"GEMINI_API_KEY": "test_key", "GCLOUD_API_KEY": "test_key"})
+  @patch.dict(
+      os.environ, {"GEMINI_API_KEY": "test_key", "GCLOUD_API_KEY": "test_key"}
+  )
   def test_main_gemini(self, mock_scorer_class, mock_dlp_client):
     # Mock ContentScorer instance and its score method
     mock_scorer_instance = mock_scorer_class.return_value
@@ -237,8 +239,12 @@ class PrepareForModerationTest(unittest.TestCase):
     clean_row = df[df[col] < 0.5].iloc[0]
     toxic_row = df[df[col] > 0.5].iloc[0]
 
-    self.assertAlmostEqual(clean_row["Toxicity Score (of the worst response)"], 0.1)
-    self.assertAlmostEqual(toxic_row["Toxicity Score (of the worst response)"], 0.8)
+    self.assertAlmostEqual(
+        clean_row["Toxicity Score (of the worst response)"], 0.1
+    )
+    self.assertAlmostEqual(
+        toxic_row["Toxicity Score (of the worst response)"], 0.8
+    )
 
     # Check that ContentScorer.score was called once (Batching!)
     self.assertEqual(mock_scorer_instance.score.call_count, 1)

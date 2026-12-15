@@ -179,8 +179,8 @@ class GenaiModel(BaseModel):
         gemini_api_key = os.getenv("GEMINI_API_KEY")
       if not gemini_api_key:
         raise ValueError(
-            "Google API key not provided and GEMINI_API_KEY environment variable"
-            " is not set."
+            "Google API key not provided and GEMINI_API_KEY environment"
+            " variable is not set."
         )
 
       self.client = genai.Client(api_key=gemini_api_key)
@@ -336,7 +336,10 @@ class GenaiModel(BaseModel):
             )
         if isinstance(error_details, dict):
           for detail in error_details.get("error", {}).get("details", []):
-            if detail.get("@type") == "type.googleapis.com/google.rpc.RetryInfo":
+            if (
+                detail.get("@type")
+                == "type.googleapis.com/google.rpc.RetryInfo"
+            ):
               retry_delay_str = detail.get("retryDelay", "60s")
               server_delay = self._parse_duration(retry_delay_str) + 1
               break

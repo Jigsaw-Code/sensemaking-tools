@@ -180,7 +180,9 @@ async def run_agreement_evals_on_r2(
         continue
       answer_col = row["original_answer_col"]
       agrees_col = f"{answer_col}_agrees"
-      df.loc[df["participant_id"] == row["participant_id"], agrees_col] = row["agrees"]
+      df.loc[df["participant_id"] == row["participant_id"], agrees_col] = row[
+          "agrees"
+      ]
 
     logging.info("Agreement evaluations completed successfully.")
   else:
@@ -388,8 +390,8 @@ async def main():
 
   if not args.gemini_api_key and "GEMINI_API_KEY" not in os.environ:
     logging.error(
-        "Gemini API key for GenaiModel is required (either via --gemini_api_key or"
-        " GEMINI_API_KEY env var)."
+        "Gemini API key for GenaiModel is required (either via --gemini_api_key"
+        " or GEMINI_API_KEY env var)."
     )
     return
 

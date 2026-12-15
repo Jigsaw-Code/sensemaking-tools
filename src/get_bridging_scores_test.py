@@ -364,9 +364,7 @@ class SkipTextsTest(unittest.TestCase):
 
   def test_empty_and_missing_texts_are_skipped(self):
     """Checks NaN, empty and blank texts are never sent (not even as 'nan')."""
-    result, sent = self._score(
-        ["a real answer", None, float("nan"), "", "   "]
-    )
+    result, sent = self._score(["a real answer", None, float("nan"), "", "   "])
 
     self.assertEqual(sent, ["a real answer"])
     self.assertEqual(

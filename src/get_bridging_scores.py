@@ -103,7 +103,9 @@ def _score_texts(
     raise ValueError(f"Unknown scorer_type: {scorer_type}")
 
   # Always produce exactly the bridging attribute columns, in a fixed order.
-  scores_df = scores_df.reindex(index=texts.index, columns=BRIDGING_ATTRIBUTES).set_axis(texts, axis="index")
+  scores_df = scores_df.reindex(
+      index=texts.index, columns=BRIDGING_ATTRIBUTES
+  ).set_axis(texts, axis="index")
   return scores_df
 
 
@@ -189,7 +191,7 @@ def get_bridging_scores(
   if force_rerun:
     if existing_columns:
       print(
-          f"Warning: --force_rerun set; existing bridging score columns "
+          "Warning: --force_rerun set; existing bridging score columns "
           f"{existing_columns} will be replaced with newly computed scores."
       )
     complete = np.zeros(len(df), dtype=bool)

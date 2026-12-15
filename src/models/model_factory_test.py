@@ -69,8 +69,6 @@ class ModelFactoryTest(unittest.TestCase):
       get_model(model_name="test_model")
     self.assertIn("Unknown MODEL_ENDPOINT_TYPE", str(context.exception))
 
-
-
   @patch.dict(os.environ, {}, clear=True)
   def test_get_decision_model_is_none_when_unset(self):
     """Tests that the decision path is off by default."""

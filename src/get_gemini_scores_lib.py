@@ -100,7 +100,9 @@ class ContentScorer:
         unavailability (503) errors pause and retry without consuming
         attempts, so they are not limited by this.
     """
-    self.temperature = attribute_prompt_config.MODEL_CONFIG.get("temperature", 0.0)
+    self.temperature = attribute_prompt_config.MODEL_CONFIG.get(
+        "temperature", 0.0
+    )
 
     self._decision = decision.decision_client()
     if self._decision is None:
@@ -113,9 +115,7 @@ class ContentScorer:
       self.client = None
 
   async def score_async(
-      self,
-      texts_with_ids: list[dict[str, Any]],
-      attributes: list[str]
+      self, texts_with_ids: list[dict[str, Any]], attributes: list[str]
   ) -> list[dict[str, Any]]:
     """Scores attributes independently using concurrent Gemini calls.
 
@@ -150,18 +150,24 @@ class ContentScorer:
 
         cat_info = attribute_prompt_config.ATTRIBUTES[attr]
         cal_ex_str = "\n".join([
-            f"- \"{ex['text']}\" (Agreement Probability: {ex['score']}) - Reasoning: {ex['reasoning']}"
+            f"- \"{ex['text']}\" (Agreement Probability: {ex['score']}) -"
+            f" Reasoning: {ex['reasoning']}"
             for ex in cat_info.get("calibrated_examples", [])
         ])
 
-        additional_instr = f"\nAdditional Guidance for {cat_info['label']}:\n{cat_info['additional_instruction']}\n" if "additional_instruction" in cat_info else ""
+        additional_instr = (
+            "\nAdditional Guidance for"
+            f" {cat_info['label']}:\n{cat_info['additional_instruction']}\n"
+            if "additional_instruction" in cat_info
+            else ""
+        )
 
         system_prompt = prompts.scoring_system_prompt_template.format(
             system_instruction=prompts.scoring_system_instruction,
-            label=cat_info['label'],
-            definition=cat_info['definition'],
+            label=cat_info["label"],
+            definition=cat_info["definition"],
             additional_instr=additional_instr,
-            calibrated_examples=cal_ex_str
+            calibrated_examples=cal_ex_str,
         )
 
         jobs.append({
@@ -175,8 +181,7 @@ class ContentScorer:
         })
 
     results_df, _, _, _ = await self.client.process_prompts_concurrently(
-        jobs,
-        parse_score_response
+        jobs, parse_score_response
     )
 
     # Aggregate results by row_id
@@ -237,7 +242,9 @@ class ContentScorer:
       aggregated.append({"row_id": item["row_id"], "scores": scores})
     return aggregated
 
-  def score(self, texts_with_ids: list[dict[str, Any]], attributes: list[str]) -> list[dict[str, Any]]:
+  def score(
+      self, texts_with_ids: list[dict[str, Any]], attributes: list[str]
+  ) -> list[dict[str, Any]]:
     """Synchronous entry point for scoring a batch of texts.
 
     Args:
@@ -249,6 +256,8 @@ class ContentScorer:
     """
     try:
       loop = asyncio.get_event_loop()
-      return loop.run_until_complete(self.score_async(texts_with_ids, attributes))
+      return loop.run_until_complete(
+          self.score_async(texts_with_ids, attributes)
+      )
     except RuntimeError:
       return asyncio.run(self.score_async(texts_with_ids, attributes))

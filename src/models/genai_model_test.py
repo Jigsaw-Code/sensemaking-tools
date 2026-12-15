@@ -35,7 +35,9 @@ class GenaiModelInitTest(unittest.TestCase):
   def test_init_safety_filters_off(self, mock_genai_client):
     """Tests that safety filters are set to BLOCK_NONE when safety_filters_on=False."""
     model = genai_model.GenaiModel(
-        gemini_api_key='test_key', model_name='test_model', safety_filters_on=False
+        gemini_api_key='test_key',
+        model_name='test_model',
+        safety_filters_on=False,
     )
 
     settings = model.safety_settings
@@ -46,7 +48,9 @@ class GenaiModelInitTest(unittest.TestCase):
   def test_init_safety_filters_on(self, mock_genai_client):
     """Tests that safety filters are set to BLOCK_ONLY_HIGH when safety_filters_on=True."""
     model = genai_model.GenaiModel(
-        gemini_api_key='test_key', model_name='test_model', safety_filters_on=True
+        gemini_api_key='test_key',
+        model_name='test_model',
+        safety_filters_on=True,
     )
 
     settings = model.safety_settings
@@ -56,7 +60,9 @@ class GenaiModelInitTest(unittest.TestCase):
 
   def test_parse_duration(self, mock_genai_client):
     """Tests that duration strings are correctly parsed into seconds."""
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
     self.assertEqual(model._parse_duration('18s'), 18)
     self.assertEqual(model._parse_duration('60s'), 60)
     self.assertEqual(model._parse_duration('0s'), 0)
@@ -134,7 +140,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
     mock_response.total_tokens = 123
     mock_client_instance.models.count_tokens.return_value = mock_response
 
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
     token_count = model.estimate_token_count_needed(prompt='test prompt')
 
     self.assertEqual(token_count, 123)
@@ -143,28 +151,36 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
   def test_call_gemini_with_fake_model(self, mock_genai_client):
     """Tests injecting a FakeModel to handle generation requests."""
     from src.models.fake_genai_model import FakeModel
-    
+
     fake_model = FakeModel()
     fake_model.set_responses({'test prompt': 'Injected Fake Response'})
-    
+
     model = genai_model.GenaiModel(model_name=fake_model)
-    result = asyncio.run(model.call_gemini(prompt='test prompt', run_name='test_run'))
-    
+    result = asyncio.run(
+        model.call_gemini(prompt='test prompt', run_name='test_run')
+    )
+
     self.assertEqual(result['text'], 'Injected Fake Response')
     self.assertIsNone(result['error'])
 
-  def test_call_gemini_with_fake_model_unexpected_prompt(self, mock_genai_client):
+  def test_call_gemini_with_fake_model_unexpected_prompt(
+      self, mock_genai_client
+  ):
     """Tests injecting a FakeModel asserts on unexpected prompt."""
     from src.models.fake_genai_model import FakeModel
-    
+
     fake_model = FakeModel()
     fake_model.set_responses({'known prompt': 'Response'})
-    
+
     model = genai_model.GenaiModel(model_name=fake_model)
-    result = asyncio.run(model.call_gemini(prompt='unknown prompt', run_name='test_run'))
-    
+    result = asyncio.run(
+        model.call_gemini(prompt='unknown prompt', run_name='test_run')
+    )
+
     self.assertIsInstance(result['error'], AssertionError)
-    self.assertIn('Unexpected prompt received: unknown prompt', str(result['error']))
+    self.assertIn(
+        'Unexpected prompt received: unknown prompt', str(result['error'])
+    )
 
   def test_call_gemini_success(self, mock_genai_client):
     """Tests a successful call to the Gemini API."""
@@ -187,7 +203,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
         mock_response
     )
 
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
     result = asyncio.run(model.call_gemini(prompt='test', run_name='test_run'))
 
     self.assertEqual(result['text'], 'Success response')
@@ -343,7 +361,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
         mock_response
     )
 
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
     result = asyncio.run(model.call_gemini(prompt='test', run_name='test_run'))
 
     self.assertEqual(result['error'], 'SAFETY')
@@ -351,7 +371,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
 
   def test_call_gemini_empty_prompt(self, mock_genai_client):
     """Tests a call to the Gemini API with an empty prompt."""
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
     with self.assertRaises(ValueError):
       asyncio.run(model.call_gemini(prompt=None, run_name='test_run'))
 
@@ -366,7 +388,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
     mock_client_instance.aio.models.generate_content.return_value = (
         mock_response
     )
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
     result = asyncio.run(model.call_gemini(prompt='test', run_name='test_run'))
     self.assertEqual(result['error'], '<test> No candidates found')
 
@@ -385,7 +409,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
         'error': None,
     }
 
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
 
     def simple_parser(text, job):
       return f"parsed_{job['opinion']}"
@@ -439,7 +465,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
         },  # Job 2, Attempt 2
     ]
 
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
 
     def simple_parser(resp, job):
       return f"{resp['text']}_{job['opinion']}"
@@ -486,7 +514,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
         Exception('API Error 2'),  # Job 2, Attempt 2
     ]
 
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
     results_df, _, _, _ = asyncio.run(
         model.process_prompts_concurrently(
             self.prompts,
@@ -513,7 +543,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
         Exception('API Error 2'),  # Job 1, Attempt 2 (permanent failure)
     ]
 
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
     results_df, _, _, _ = asyncio.run(
         model.process_prompts_concurrently(
             [{'job_id': 0, 'opinion': 'Opinion 1', 'prompt': 'p1'}],
@@ -551,7 +583,9 @@ class GenaiModelAsyncMethodsTest(unittest.TestCase):
     ]
     results_df = pd.DataFrame({'failed_tries': failed_tries_data})
 
-    model = genai_model.GenaiModel(gemini_api_key='test_key', model_name='test_model')
+    model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
     model._log_retry_summary(results_df)
     mock_log.assert_called_once()
 
@@ -680,9 +714,7 @@ class GenaiModelBackoffTest(unittest.IsolatedAsyncioTestCase):
     # Assertions
     self.assertIn(mock.call(60.0), mock_sleep.call_args_list)
     # Ensure it stays capped at 60 (attempts 6..16 = 11 times)
-    self.assertEqual(
-        mock_sleep.call_args_list.count(mock.call(60.0)), 11
-    )
+    self.assertEqual(mock_sleep.call_args_list.count(mock.call(60.0)), 11)
 
   @mock.patch('asyncio.sleep', new_callable=mock.AsyncMock)
   @mock.patch('src.models.genai_model.GenaiModel.call_gemini')
@@ -928,7 +960,6 @@ class GenaiModelBackoffTest(unittest.IsolatedAsyncioTestCase):
   ):
     """Tests that a ClientError with no status_code is handled safely without crashing."""
 
-
     mock_response = mock.NonCallableMock(spec=['json'])
     mock_response.status_code = None
 
@@ -983,7 +1014,6 @@ class GenaiModelBackoffTest(unittest.IsolatedAsyncioTestCase):
       self, mock_call_gemini, mock_sleep
   ):
     """Tests that a ClientError with no response object is handled safely without crashing."""
-
 
     mock_error = MockClientError('Network or Parsing Failure')
 
@@ -1070,7 +1100,9 @@ class GenaiModelBackoffTest(unittest.IsolatedAsyncioTestCase):
             }]
         }
     }
-    err_sync_json = MockClientError(429, response=sync_response, response_json={})
+    err_sync_json = MockClientError(
+        429, response=sync_response, response_json={}
+    )
     is_quota, _, delay = await self.model._extract_error_details(
         err_sync_json, '[Test]'
     )
@@ -1237,9 +1269,7 @@ class GenaiModelInfraToleranceTest(unittest.IsolatedAsyncioTestCase):
       self, mock_call_gemini, mock_sleep
   ):
     """Tests generic errors still exhaust retry_attempts, with 0.1s fast retry."""
-    mock_call_gemini.side_effect = lambda **kwargs: {
-        'error': Exception('boom')
-    }
+    mock_call_gemini.side_effect = lambda **kwargs: {'error': Exception('boom')}
 
     results_df, stats_df, _, _ = await self.model.process_prompts_concurrently(
         [{'prompt': 'p'}], lambda resp, j: resp['text'], retry_attempts=3
