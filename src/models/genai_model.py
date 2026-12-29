@@ -110,6 +110,154 @@ COMPLETED_BATCH_JOB_STATES = frozenset({
     "JOB_STATE_EXPIRED",
 })
 
+# Standard google-genai environment variables for Vertex AI / ADC auth.
+ENTERPRISE_ENV_VAR = "GOOGLE_GENAI_USE_ENTERPRISE"
+VERTEXAI_ENV_VAR = "GOOGLE_GENAI_USE_VERTEXAI"
+CLOUD_PROJECT_ENV_VAR = "GOOGLE_CLOUD_PROJECT"
+CLOUD_LOCATION_ENV_VAR = "GOOGLE_CLOUD_LOCATION"
+_TRUTHY_ENV_VALUES = frozenset({"1", "true"})
+
+
+def _clean_optional_str(value: str | None) -> str | None:
+  """Returns a stripped non-empty string, or None for None/blank input."""
+  if value is None:
+    return None
+  stripped = value.strip()
+  return stripped or None
+
+
+def is_vertexai_enabled(vertexai: bool | None = None) -> bool:
+  """Returns whether Vertex AI authentication is enabled.
+
+  Matches the ``google-genai`` SDK's ``BaseApiClient.__init__`` precedence when
+  ``vertexai`` is ``None``: checks ``GOOGLE_GENAI_USE_ENTERPRISE`` first (if
+  set in the environment), then falls back to ``GOOGLE_GENAI_USE_VERTEXAI``,
+  treating case-insensitive ``"true"`` or ``"1"`` as enabled.
+
+  Args:
+    vertexai: Optional explicit override. When ``None``, reads
+      ``GOOGLE_GENAI_USE_ENTERPRISE`` (if set) or
+      ``GOOGLE_GENAI_USE_VERTEXAI``.
+
+  Returns:
+    True if Vertex AI mode is enabled, False otherwise.
+  """
+  if vertexai is not None:
+    return bool(vertexai)
+  env_enterprise = os.getenv(ENTERPRISE_ENV_VAR)
+  if env_enterprise is not None:
+    return env_enterprise.strip().lower() in _TRUTHY_ENV_VALUES
+  env_vertexai = os.getenv(VERTEXAI_ENV_VAR)
+  return (
+      env_vertexai is not None
+      and env_vertexai.strip().lower() in _TRUTHY_ENV_VALUES
+  )
+
+
+def create_genai_client(
+    gemini_api_key: str | None = None,
+    *,
+    vertexai: bool | None = None,
+    project: str | None = None,
+    location: str | None = None,
+    allow_env_api_key: bool = True,
+) -> genai.Client:
+  """Creates a ``google.genai.Client`` using either an API key or Vertex AI ADC.
+
+  Blank or whitespace-only string values (such as ``--gemini_api_key ""`` from
+  shell wrappers) are treated as unset. Vertex AI mode requires explicit opt-in
+  via ``vertexai=True``, ``GOOGLE_GENAI_USE_ENTERPRISE=true`` (or ``1``), or
+  ``GOOGLE_GENAI_USE_VERTEXAI=true`` (or ``1``); setting
+  ``GOOGLE_CLOUD_PROJECT`` alone does not enable Vertex AI.
+
+  In Vertex AI mode, ``project`` and ``location`` default to
+  ``GOOGLE_CLOUD_PROJECT`` and ``GOOGLE_CLOUD_LOCATION`` when omitted, and any
+  remaining defaults (such as inferring the project from Application Default
+  Credentials and defaulting ``location`` to ``"global"``) are delegated to
+  ``google.genai.Client``.
+
+  Args:
+    gemini_api_key: Explicit Gemini API key for the Gemini Developer API.
+    vertexai: Explicit toggle for Vertex AI mode. When ``None``, reads
+      ``GOOGLE_GENAI_USE_ENTERPRISE`` (taking precedence if set) or
+      ``GOOGLE_GENAI_USE_VERTEXAI``.
+    project: Optional Google Cloud project ID for Vertex AI mode. Falls back to
+      ``GOOGLE_CLOUD_PROJECT``.
+    location: Optional Google Cloud location for Vertex AI mode (e.g.,
+      ``"global"`` or ``"us-central1"``). Falls back to
+      ``GOOGLE_CLOUD_LOCATION``.
+    allow_env_api_key: Whether to fall back to the ``GEMINI_API_KEY``
+      environment variable when ``gemini_api_key`` is omitted in API-key mode.
+
+  Returns:
+    An initialized ``google.genai.Client`` instance.
+
+  Raises:
+    ValueError: If Vertex AI mode is enabled alongside an API key, if
+      ``project`` or ``location`` is explicitly passed without Vertex AI mode,
+      or if API-key mode has no API key configured.
+  """
+  explicit_api_key = _clean_optional_str(gemini_api_key)
+  explicit_project = _clean_optional_str(project)
+  explicit_location = _clean_optional_str(location)
+
+  if is_vertexai_enabled(vertexai):
+    # Check both explicit and environment API keys because google-genai reads
+    # GEMINI_API_KEY / GOOGLE_API_KEY itself and would otherwise bypass ADC
+    # when GOOGLE_CLOUD_PROJECT is omitted.
+    conflicting_api_key = (
+        explicit_api_key
+        or _clean_optional_str(os.getenv("GEMINI_API_KEY"))
+        or _clean_optional_str(os.getenv("GOOGLE_API_KEY"))
+    )
+    if conflicting_api_key:
+      raise ValueError(
+          "Cannot combine a Gemini API key with Vertex AI ADC authentication."
+          " Unset GEMINI_API_KEY/GOOGLE_API_KEY (and omit gemini_api_key) to"
+          " use Vertex AI with ADC, or unset"
+          f" {VERTEXAI_ENV_VAR}/{ENTERPRISE_ENV_VAR} (or pass vertexai=False)"
+          " to use an API key."
+      )
+
+    resolved_project = explicit_project or _clean_optional_str(
+        os.getenv(CLOUD_PROJECT_ENV_VAR)
+    )
+    resolved_location = explicit_location or _clean_optional_str(
+        os.getenv(CLOUD_LOCATION_ENV_VAR)
+    )
+    client_kwargs: dict[str, Any] = {"vertexai": True}
+    if resolved_project is not None:
+      client_kwargs["project"] = resolved_project
+    if resolved_location is not None:
+      client_kwargs["location"] = resolved_location
+    return genai.Client(**client_kwargs)
+
+  if explicit_project is not None or explicit_location is not None:
+    raise ValueError(
+        "Vertex AI project and location require vertexai=True or"
+        f" {VERTEXAI_ENV_VAR}=true."
+    )
+
+  api_key = explicit_api_key
+  if not api_key and allow_env_api_key:
+    api_key = _clean_optional_str(os.getenv("GEMINI_API_KEY"))
+  if not api_key:
+    if allow_env_api_key:
+      raise ValueError(
+          "Google API key not provided and GEMINI_API_KEY environment variable"
+          " is not set. Set GEMINI_API_KEY (or pass gemini_api_key), or enable"
+          " Vertex AI with Application Default Credentials by setting"
+          f" {VERTEXAI_ENV_VAR}=true (along with {CLOUD_PROJECT_ENV_VAR} and"
+          f" {CLOUD_LOCATION_ENV_VAR})."
+      )
+    raise ValueError(
+        "Google API key not provided. Pass api_key, or enable Vertex AI with"
+        f" Application Default Credentials by setting {VERTEXAI_ENV_VAR}=true"
+        f" (along with {CLOUD_PROJECT_ENV_VAR} and {CLOUD_LOCATION_ENV_VAR})."
+    )
+
+  return genai.Client(vertexai=False, api_key=api_key)
+
 
 def _extract_non_thought_parts(candidate: Any) -> list[Any]:
   """Returns candidate content parts excluding internal thinking traces.
@@ -146,13 +294,17 @@ class GenaiModel(BaseModel):
       max_stall_minutes: float = DEFAULT_MAX_STALL_MINUTES,
       strict_array_bounds: bool | None = None,
       max_constrained_enum_chars: int | None = MAX_CONSTRAINED_ENUM_CHARS,
+      vertexai: bool | None = None,
+      project: str | None = None,
+      location: str | None = None,
   ):
     """Initializes the GenaiModel.
 
     Args:
       model_name: The name of the model to use, or a fake client for testing.
       gemini_api_key: The Google Generative AI API key. If not provided, the
-        GEMINI_API_KEY environment variable will be used.
+        GEMINI_API_KEY environment variable will be used unless Vertex AI mode
+        is enabled.
       safety_filters_on: Whether to enable safety filters. Defaults to False.
       max_llm_retries: Override for maximum LLM retries.
       stats_log_file: Path to a file where exhausted retries will be logged.
@@ -166,6 +318,15 @@ class GenaiModel(BaseModel):
       max_constrained_enum_chars: Maximum combined character length of enum
         values in a per-batch constrained schema before falling back to an
         unconstrained schema (or None for no limit).
+      vertexai: Optional toggle to use Vertex AI with Application Default
+        Credentials instead of a Gemini API key. When None, reads
+        ``GOOGLE_GENAI_USE_ENTERPRISE`` (if set) or
+        ``GOOGLE_GENAI_USE_VERTEXAI`` (``"true"`` or ``"1"``).
+      project: Optional Google Cloud project ID for Vertex AI mode. Falls back
+        to ``GOOGLE_CLOUD_PROJECT`` (and then ADC when omitted).
+      location: Optional Google Cloud location for Vertex AI mode (e.g.,
+        ``"global"`` or ``"us-central1"``). Falls back to
+        ``GOOGLE_CLOUD_LOCATION``.
     """
     super().__init__(
         strict_array_bounds=strict_array_bounds,
@@ -175,15 +336,12 @@ class GenaiModel(BaseModel):
       self.client = model_name
       self.model = "fake-model"
     else:
-      if not gemini_api_key:
-        gemini_api_key = os.getenv("GEMINI_API_KEY")
-      if not gemini_api_key:
-        raise ValueError(
-            "Google API key not provided and GEMINI_API_KEY environment"
-            " variable is not set."
-        )
-
-      self.client = genai.Client(api_key=gemini_api_key)
+      self.client = create_genai_client(
+          gemini_api_key=gemini_api_key,
+          vertexai=vertexai,
+          project=project,
+          location=location,
+      )
       self.model = model_name
     self.safety_settings = (
         [

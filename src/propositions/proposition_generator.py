@@ -42,6 +42,7 @@ import typing
 import pandas as pd
 from src import prompts
 from src import runner_utils
+from src.models import genai_model
 from src.models import model_factory
 from src.propositions import input_csv_validation
 from src.propositions import prompts_util
@@ -522,10 +523,13 @@ async def main():
     if (
         os.environ.get("MODEL_ENDPOINT_TYPE", "google_genai") == "google_genai"
         and not gemini_api_key
+        and not genai_model.is_vertexai_enabled()
     ):
       raise ValueError(
           "Gemini API key not provided. Please set the GEMINI_API_KEY"
-          " environment variable or use the --gemini_api_key argument."
+          " environment variable or use the --gemini_api_key argument, or set"
+          " GOOGLE_GENAI_USE_VERTEXAI=true to authenticate with Vertex AI and"
+          " ADC."
       )
     model = model_factory.get_model(
         gemini_api_key=gemini_api_key, model_name=args.model_name

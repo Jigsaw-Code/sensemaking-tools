@@ -85,7 +85,7 @@ class ContentScorer:
 
   def __init__(
       self,
-      gemini_api_key: str,
+      gemini_api_key: str | None,
       model_name: str,
       max_llm_retries: int = DEFAULT_SCORING_MAX_LLM_RETRIES,
   ):

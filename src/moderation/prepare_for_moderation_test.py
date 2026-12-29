@@ -255,6 +255,77 @@ class PrepareForModerationTest(unittest.TestCase):
     call_args = mock_scorer_instance.score.call_args[0]
     self.assertEqual(len(call_args[0]), 4)
 
+  @patch("src.moderation.prepare_for_moderation.dlp_v2.DlpServiceClient")
+  @patch("src.moderation.prepare_for_moderation.ContentScorer")
+  def test_main_gemini_vertexai_adc_without_api_key(
+      self, mock_scorer_class, mock_dlp_client
+  ):
+    """Checks GEMINI scorer runs without API key when Vertex AI is enabled."""
+    mock_scorer_instance = mock_scorer_class.return_value
+    mock_scorer_instance.score.return_value = []
+    mock_dlp_client.return_value.inspect_content.return_value.result.findings = (
+        []
+    )
+    test_args = [
+        "prepare_for_moderation.py",
+        "--input_csv",
+        self.input_csv_path,
+        "--output_csv",
+        self.output_csv_path,
+        "--data_type",
+        "ROUND_1",
+        "--scorer_type",
+        "GEMINI",
+    ]
+    with (
+        patch.dict(
+            os.environ, {"GOOGLE_GENAI_USE_VERTEXAI": "true"}, clear=True
+        ),
+        patch.object(sys, "argv", test_args),
+    ):
+      main()
+    mock_scorer_class.assert_called_once()
+    self.assertIsNone(mock_scorer_class.call_args.kwargs["gemini_api_key"])
+
+    mock_scorer_class.reset_mock()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch.object(sys, "argv", test_args),
+        self.assertRaises(SystemExit) as ctx,
+    ):
+      main()
+    self.assertEqual(ctx.exception.code, 1)
+    mock_scorer_class.assert_not_called()
+
+  @patch("src.moderation.prepare_for_moderation.dlp_v2.DlpServiceClient")
+  def test_main_gemini_mixed_auth_fails_before_dlp(self, mock_dlp_client):
+    """Checks conflicting Vertex AI + API key auth fails before calling DLP."""
+    test_args = [
+        "prepare_for_moderation.py",
+        "--input_csv",
+        self.input_csv_path,
+        "--output_csv",
+        self.output_csv_path,
+        "--data_type",
+        "ROUND_1",
+        "--scorer_type",
+        "GEMINI",
+    ]
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "GOOGLE_GENAI_USE_VERTEXAI": "true",
+                "GEMINI_API_KEY": "env-key",
+            },
+            clear=True,
+        ),
+        patch.object(sys, "argv", test_args),
+        self.assertRaisesRegex(ValueError, "Cannot combine"),
+    ):
+      main()
+    mock_dlp_client.return_value.inspect_content.assert_not_called()
+
 
 if __name__ == "__main__":
   unittest.main()

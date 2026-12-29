@@ -1089,6 +1089,38 @@ class PropositionRefinementMainTest(unittest.TestCase):
     self.assertIn("Spanish", parsed_args.additional_context)
     self.assertEqual(parsed_args.additional_jury_context, "Participant framing")
 
+  def test_main_allows_vertexai_adc_and_rejects_missing_api_key(self):
+    """Tests main() honors GOOGLE_GENAI_USE_VERTEXAI and fails otherwise."""
+    parser = proposition_refinement_main.build_arg_parser()
+    parsed_args = parser.parse_args(
+        ["--input_pkl", "dummy.pkl", "--output_pkl", "out.pkl"]
+    )
+    jury_pool = pd.DataFrame({"participant_id": ["r1"]})
+    with patch.dict(
+        os.environ, {"GOOGLE_GENAI_USE_VERTEXAI": "true"}, clear=True
+    ), patch(
+        "argparse.ArgumentParser.parse_args", return_value=parsed_args
+    ), patch(
+        "src.proposition_refinement.main.pickle.load",
+        return_value=self.sample_world_model,
+    ), patch(
+        "src.proposition_refinement.main.get_jury_pool",
+        return_value=(jury_pool, self.sample_world_model),
+    ), self.mock_pipeline_stages(), patch(
+        "src.proposition_refinement.main.model_factory.get_model",
+        return_value=MagicMock(),
+    ) as mock_get_model:
+      asyncio.run(proposition_refinement_main.main())
+    self.assertEqual(mock_get_model.call_count, 2)
+    for call in mock_get_model.call_args_list:
+      self.assertIsNone(call.kwargs["gemini_api_key"])
+
+    with patch.dict(os.environ, {}, clear=True), patch(
+        "argparse.ArgumentParser.parse_args", return_value=parsed_args
+    ):
+      with self.assertRaisesRegex(ValueError, "Gemini API key not provided"):
+        asyncio.run(proposition_refinement_main.main())
+
 
 if __name__ == "__main__":
   unittest.main()

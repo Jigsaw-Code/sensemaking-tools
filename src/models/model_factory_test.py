@@ -35,6 +35,23 @@ class ModelFactoryTest(unittest.TestCase):
     get_model(model_name="gemini-2.5-flash")
     mock_genai.assert_called_once_with(model_name="gemini-2.5-flash")
 
+  @patch.dict(os.environ, {}, clear=True)
+  @patch("src.models.model_factory.GenaiModel")
+  def test_get_model_forwards_vertexai_kwargs(self, mock_genai):
+    """Tests that Vertex AI kwargs are forwarded to GenaiModel."""
+    get_model(
+        model_name="gemini-3.5-flash",
+        vertexai=True,
+        project="my-proj",
+        location="us-central1",
+    )
+    mock_genai.assert_called_once_with(
+        model_name="gemini-3.5-flash",
+        vertexai=True,
+        project="my-proj",
+        location="us-central1",
+    )
+
   @patch("os.getenv")
   @patch("src.models.model_factory.OpenAICompatibleModel")
   def test_get_model_openai(self, mock_openai, mock_getenv):

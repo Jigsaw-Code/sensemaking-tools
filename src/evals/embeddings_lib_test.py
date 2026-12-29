@@ -16,12 +16,14 @@
 
 from collections.abc import Mapping
 from collections.abc import Sequence
+import os
 import pathlib
 import sqlite3
 import tempfile
 import threading
 from typing import Any
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -150,10 +152,49 @@ class VectorMathTest(unittest.TestCase):
 class GenaiEmbeddingsClientTest(unittest.TestCase):
 
   def test_requires_api_key_or_genai_client(self) -> None:
-    with self.assertRaises(ValueError):
+    with mock.patch.dict(os.environ, {}, clear=True):
+      with self.assertRaises(ValueError):
+        embeddings_lib.GenaiEmbeddingsClient()
+      with self.assertRaises(ValueError):
+        embeddings_lib.GenaiEmbeddingsClient(api_key="   ")
+    # Preserves explicit api_key requirement when Vertex AI is disabled.
+    with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "env-key"}, clear=True):
+      with self.assertRaises(ValueError):
+        embeddings_lib.GenaiEmbeddingsClient()
+
+  @mock.patch("google.genai.Client")
+  def test_supports_vertexai_adc_env_and_kwargs(
+      self, mock_client: mock.MagicMock
+  ) -> None:
+    env = {
+        "GOOGLE_GENAI_USE_VERTEXAI": "true",
+        "GOOGLE_CLOUD_PROJECT": "env-proj",
+        "GOOGLE_CLOUD_LOCATION": "us-central1",
+    }
+    with mock.patch.dict(os.environ, env, clear=True):
       embeddings_lib.GenaiEmbeddingsClient()
-    with self.assertRaises(ValueError):
-      embeddings_lib.GenaiEmbeddingsClient(api_key="   ")
+    mock_client.assert_called_once_with(
+        vertexai=True, project="env-proj", location="us-central1"
+    )
+
+    mock_client.reset_mock()
+    with mock.patch.dict(os.environ, {}, clear=True):
+      embeddings_lib.GenaiEmbeddingsClient(
+          vertexai=True, project="arg-proj", location="global"
+      )
+    mock_client.assert_called_once_with(
+        vertexai=True, project="arg-proj", location="global"
+    )
+
+    mock_client.reset_mock()
+    with mock.patch.dict(
+        os.environ,
+        {"GOOGLE_GENAI_USE_VERTEXAI": "true", "GEMINI_API_KEY": "env-key"},
+        clear=True,
+    ):
+      with self.assertRaisesRegex(ValueError, "Cannot combine"):
+        embeddings_lib.GenaiEmbeddingsClient()
+    mock_client.assert_not_called()
 
   def test_validates_concurrency_and_retry_parameters(self) -> None:
     fake_sdk = _FakeGenaiClient(_FakeModelsApi({}))

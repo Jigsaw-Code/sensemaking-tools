@@ -14,10 +14,14 @@
 
 """Unit tests for clustering metric integration in src.evals.evals."""
 
+import argparse
+import asyncio
 import json
+import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import pandas as pd
 
@@ -153,6 +157,54 @@ class RunClusteringMetricTest(unittest.TestCase):
         evals.run_clustering_metric(
             df, "nonexistent_metric", tmpdir, client=client
         )
+
+  @mock.patch("src.evals.evals.run_clustering_metric")
+  @mock.patch("src.evals.evals.embeddings_lib.GenaiEmbeddingsClient")
+  @mock.patch("src.evals.evals.genai_model.GenaiModel")
+  def test_main_allows_vertexai_adc_without_api_key(
+      self,
+      mock_genai_cls: mock.MagicMock,
+      mock_embed_cls: mock.MagicMock,
+      mock_run_clustering: mock.MagicMock,
+  ) -> None:
+    del mock_run_clustering
+    with tempfile.TemporaryDirectory() as tmpdir:
+      csv_path = pathlib.Path(tmpdir) / "in.csv"
+      self._make_sample_df().to_csv(csv_path, index=False)
+      args = argparse.Namespace(
+          baseline_csv=str(csv_path),
+          candidate_csv=None,
+          output_dir=tmpdir,
+          model_name="gemini-3.5-flash",
+          metric_name="topic_centroid_silhouette",
+          gemini_api_key=None,
+          embedding_model_name=embeddings_lib.DEFAULT_EMBEDDING_MODEL,
+          embedding_cache_path=None,
+          exclude_other=False,
+      )
+      with mock.patch.dict(os.environ, {}, clear=True):
+        asyncio.run(evals.main(args))
+      mock_embed_cls.assert_not_called()
+
+      with mock.patch.dict(
+          os.environ, {"GOOGLE_GENAI_USE_VERTEXAI": "true"}, clear=True
+      ):
+        asyncio.run(evals.main(args))
+      mock_embed_cls.assert_called_once_with(
+          api_key=None,
+          model_name=embeddings_lib.DEFAULT_EMBEDDING_MODEL,
+          cache_path=None,
+      )
+
+      args.metric_name = "quote_extraction"
+      args.candidate_csv = str(csv_path)  # Stop right after model init.
+      with mock.patch.dict(
+          os.environ, {"GOOGLE_GENAI_USE_VERTEXAI": "true"}, clear=True
+      ):
+        asyncio.run(evals.main(args))
+      mock_genai_cls.assert_called_once_with(
+          model_name="gemini-3.5-flash", gemini_api_key=None
+      )
 
 
 if __name__ == "__main__":

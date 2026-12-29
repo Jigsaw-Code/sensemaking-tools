@@ -27,12 +27,12 @@ import threading
 import time
 from typing import Any
 
-from google import genai
 from google.genai import types as genai_types
 import numpy as np
 from sklearn.metrics import pairwise as sklearn_pairwise
 
 from src.models import base_model
+from src.models import genai_model
 
 DEFAULT_EMBEDDING_MODEL = "gemini-embedding-2"
 DEFAULT_TASK_TYPE = "CLUSTERING"
@@ -194,6 +194,9 @@ class GenaiEmbeddingsClient(EmbeddingsClient):
       self,
       *,
       api_key: str | None = None,
+      vertexai: bool | None = None,
+      project: str | None = None,
+      location: str | None = None,
       model_name: str = DEFAULT_EMBEDDING_MODEL,
       task_type: str = DEFAULT_TASK_TYPE,
       cache_path: str | pathlib.Path | None = None,
@@ -206,7 +209,15 @@ class GenaiEmbeddingsClient(EmbeddingsClient):
     """Initializes the GenAI embeddings client.
 
     Args:
-      api_key: Google GenAI API key. Required when `genai_client` is None.
+      api_key: Google GenAI API key. Required when `genai_client` is None and
+        Vertex AI mode is not enabled.
+      vertexai: Optional toggle to use Vertex AI with Application Default
+        Credentials instead of an API key. When None, reads
+        `GOOGLE_GENAI_USE_VERTEXAI` (`"true"` or `"1"`).
+      project: Optional Google Cloud project ID for Vertex AI mode. Falls back
+        to `GOOGLE_CLOUD_PROJECT` (and then ADC when omitted).
+      location: Optional Google Cloud location for Vertex AI mode (e.g.,
+        `"global"` or `"us-central1"`). Falls back to `GOOGLE_CLOUD_LOCATION`.
       model_name: Embedding model identifier.
       task_type: GenAI embedding task type (e.g., `"CLUSTERING"`).
       cache_path: Optional path to a SQLite database for persistent caching.
@@ -218,8 +229,8 @@ class GenaiEmbeddingsClient(EmbeddingsClient):
       sleep_fn: Injectable sleep function for backoff delays.
 
     Raises:
-      ValueError: If neither `api_key` nor `genai_client` is provided, or if
-        configuration parameters are invalid.
+      ValueError: If authentication is missing or conflicting when
+        `genai_client` is None, or if configuration parameters are invalid.
       TypeError: If numeric configuration parameters have invalid types.
     """
     if not model_name or not model_name.strip():
@@ -244,11 +255,13 @@ class GenaiEmbeddingsClient(EmbeddingsClient):
     if genai_client is not None:
       self._client = genai_client
     else:
-      if not api_key or not api_key.strip():
-        raise ValueError(
-            "Either a non-empty api_key or genai_client must be provided."
-        )
-      self._client = genai.Client(api_key=api_key.strip())
+      self._client = genai_model.create_genai_client(
+          gemini_api_key=api_key,
+          vertexai=vertexai,
+          project=project,
+          location=location,
+          allow_env_api_key=False,
+      )
 
     self._cache_lock = threading.Lock()
     self._memory_cache: dict[str, np.ndarray] = {}

@@ -16,9 +16,11 @@
 
 import json
 import math
+import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -548,6 +550,39 @@ class RunClusteringEvalFromCsvTest(unittest.TestCase):
       self.assertEqual(summary_json["num_clusters"], 2)
       self.assertEqual(summary_json["num_samples"], 2)
       self.assertEqual(summary_json["excluded_other_count"], 1)
+
+  @mock.patch.object(clustering_evals, "run_clustering_eval_from_csv")
+  @mock.patch.object(embeddings_lib, "GenaiEmbeddingsClient")
+  def test_main_allows_vertexai_adc_without_api_key(
+      self, mock_client_cls: mock.MagicMock, mock_run_eval: mock.MagicMock
+  ) -> None:
+    """Checks main() runs without GEMINI_API_KEY when Vertex AI is enabled."""
+    argv = [
+        "--input_csv",
+        "in.csv",
+        "--output_dir",
+        "out_dir",
+    ]
+    with mock.patch.dict(
+        os.environ, {"GOOGLE_GENAI_USE_VERTEXAI": "true"}, clear=True
+    ):
+      clustering_evals.main(argv)
+
+    mock_client_cls.assert_called_once_with(
+        api_key=None,
+        model_name=embeddings_lib.DEFAULT_EMBEDDING_MODEL,
+        cache_path=None,
+        max_concurrent_calls=embeddings_lib.DEFAULT_MAX_CONCURRENT_CALLS,
+    )
+    mock_run_eval.assert_called_once()
+
+    mock_client_cls.reset_mock()
+    mock_run_eval.reset_mock()
+    with mock.patch.dict(os.environ, {}, clear=True):
+      with self.assertRaisesRegex(ValueError, "API key is required"):
+        clustering_evals.main(argv)
+    mock_client_cls.assert_not_called()
+    mock_run_eval.assert_not_called()
 
 
 if __name__ == "__main__":

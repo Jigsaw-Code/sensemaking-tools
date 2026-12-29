@@ -388,14 +388,14 @@ async def main():
 
   logging.info("Starting evaluation runner. Using GenaiModel.")
 
-  if not args.gemini_api_key and "GEMINI_API_KEY" not in os.environ:
+  gemini_api_key = args.gemini_api_key or os.environ.get("GEMINI_API_KEY")
+  if not gemini_api_key and not genai_model.is_vertexai_enabled():
     logging.error(
         "Gemini API key for GenaiModel is required (either via --gemini_api_key"
-        " or GEMINI_API_KEY env var)."
+        " or GEMINI_API_KEY env var), or set GOOGLE_GENAI_USE_VERTEXAI=true to"
+        " authenticate with Vertex AI and ADC."
     )
     return
-
-  gemini_api_key = args.gemini_api_key or os.environ.get("GEMINI_API_KEY")
 
   model = genai_model.GenaiModel(
       model_name=args.eval_model_name, gemini_api_key=gemini_api_key

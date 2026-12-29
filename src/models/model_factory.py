@@ -205,6 +205,14 @@ def get_model(
   Environment Variables:
       MODEL_ENDPOINT_TYPE: 'google_genai' or 'openai_api_compatible'. Defaults
         to 'google_genai' (or 'openai_api_compatible' for Ollama Gemma tags).
+      GEMINI_API_KEY: API key for 'google_genai' when not using Vertex AI.
+      GOOGLE_GENAI_USE_VERTEXAI: Set to 'true' or '1' to authenticate
+        'google_genai' via Vertex AI and Application Default Credentials instead
+        of an API key.
+      GOOGLE_CLOUD_PROJECT: Optional GCP project ID for Vertex AI mode (defaults
+        to ADC).
+      GOOGLE_CLOUD_LOCATION: Optional GCP location for Vertex AI mode (e.g.,
+        'global').
       OPENAI_API_ENDPOINT_URL: URL for OpenAI API compatible endpoint (required
         if type is 'openai_api_compatible' and not an Ollama Gemma tag).
       OPENAI_API_ENDPOINT_KEY: API key for OpenAI endpoint (optional).

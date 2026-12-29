@@ -1101,13 +1101,74 @@ class WorldModelBuilderTest(unittest.TestCase):
     env_without_key = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("GEMINI_API_KEY", "MODEL_ENDPOINT_TYPE")
+        if k
+        not in (
+            "GEMINI_API_KEY",
+            "MODEL_ENDPOINT_TYPE",
+            "GOOGLE_GENAI_USE_VERTEXAI",
+        )
     }
     with mock.patch.dict(
         os.environ, env_without_key, clear=True
     ), mock.patch.object(sys, "argv", test_args):
       with self.assertRaisesRegex(ValueError, "Gemini API key not provided"):
         asyncio.run(proposition_generator.main())
+
+  @mock.patch("src.propositions.proposition_generator.model_factory.get_model")
+  @mock.patch("src.propositions.world_model_util.save_dataframe_to_pickle")
+  @mock.patch("src.propositions.world_model_util.save_propositions_as_csv")
+  @mock.patch("src.propositions.world_model_util.read_csv_to_dataframe")
+  @mock.patch(
+      "src.propositions.input_csv_validation.is_r1_df_missing_required_column",
+      return_value=None,
+  )
+  def test_main_allows_missing_api_key_for_vertexai_adc(
+      self,
+      mock_is_r1_valid,
+      mock_read_csv,
+      mock_save_csv,
+      mock_save_pickle,
+      mock_get_model,
+  ):
+    """Tests google_genai allows missing API key when Vertex AI is enabled."""
+    del mock_is_r1_valid, mock_save_csv, mock_save_pickle
+    mock_read_csv.return_value = self.df_r1
+    mock_model_instance = mock.MagicMock()
+    mock_model_instance.estimate_token_count_needed.return_value = 50
+    mock_model_instance.process_prompts_concurrently = mock.AsyncMock(
+        return_value=(
+            pd.DataFrame({
+                "topic": ["Topic A"],
+                "opinion": ["Opinion 1"],
+                "propositions": [pd.DataFrame({"proposition": ["P1"]})],
+                "total_token_used": [10],
+                "prompt_token_count": [8],
+                "candidates_token_count": [2],
+                "tool_use_prompt_token_count": [0],
+                "thoughts_token_count": [0],
+            }),
+            pd.DataFrame({"combined_tokens": [50]}),
+            0.0,
+            1.0,
+        )
+    )
+    mock_get_model.return_value = mock_model_instance
+
+    test_args = [
+        "proposition_generator.py",
+        "--r1_input_file",
+        self.r1_file,
+        "--output_dir",
+        self.output_dir,
+    ]
+    with mock.patch.dict(
+        os.environ, {"GOOGLE_GENAI_USE_VERTEXAI": "true"}, clear=True
+    ), mock.patch.object(sys, "argv", test_args):
+      asyncio.run(proposition_generator.main())
+
+    mock_get_model.assert_called_once_with(
+        gemini_api_key=None, model_name="gemini-3.5-flash"
+    )
 
 
 if __name__ == "__main__":

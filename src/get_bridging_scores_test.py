@@ -453,6 +453,50 @@ class SkipTextsTest(unittest.TestCase):
           out_df.loc[1, gbs.SKIP_REASON_COLUMN], gbs.SKIP_REASON_EMPTY
       )
 
+  def test_main_allows_vertexai_adc_without_api_key_and_rejects_missing(self):
+    """Checks CLI allows missing API key with Vertex AI and exits otherwise."""
+    import os
+    import runpy
+    import sys
+    import tempfile
+    from unittest.mock import patch as mock_patch
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+      input_csv = os.path.join(temp_dir, "input.csv")
+      output_csv = os.path.join(temp_dir, "output.csv")
+      with open(input_csv, "w", encoding="utf-8") as f:
+        f.write("participant_id,quote\np1,alpha\n")
+
+      test_args = [
+          "get_bridging_scores.py",
+          "--input_csv",
+          input_csv,
+          "--output_csv",
+          output_csv,
+      ]
+      with (
+          mock_patch.dict(
+              os.environ, {"GOOGLE_GENAI_USE_VERTEXAI": "true"}, clear=True
+          ),
+          mock_patch(
+              "src.get_gemini_scores_lib.ContentScorer",
+              return_value=self.mock_scorer,
+          ),
+          mock_patch.object(sys, "argv", test_args),
+          contextlib.redirect_stdout(io.StringIO()),
+      ):
+        runpy.run_module("src.get_bridging_scores", run_name="__main__")
+      self.assertTrue(os.path.exists(output_csv))
+
+      with (
+          mock_patch.dict(os.environ, {}, clear=True),
+          mock_patch.object(sys, "argv", test_args),
+          contextlib.redirect_stdout(io.StringIO()),
+          self.assertRaises(SystemExit) as ctx,
+      ):
+        runpy.run_module("src.get_bridging_scores", run_name="__main__")
+      self.assertEqual(ctx.exception.code, 1)
+
 
 if __name__ == "__main__":
   unittest.main()

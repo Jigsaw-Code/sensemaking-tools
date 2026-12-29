@@ -1,6 +1,7 @@
 import asyncio
 from asyncio import sleep as real_sleep
 import logging
+import os
 import unittest
 from unittest import mock
 from google.api_core import exceptions as google_exceptions
@@ -68,6 +69,257 @@ class GenaiModelInitTest(unittest.TestCase):
     self.assertEqual(model._parse_duration('0s'), 0)
     # Test with fractional seconds, which should be truncated
     self.assertEqual(model._parse_duration('12.345s'), 12)
+
+
+class GenaiModelAuthTest(unittest.TestCase):
+  """Tests API key and Vertex AI / ADC authentication configuration."""
+
+  def test_is_vertexai_enabled(self):
+    """Checks GOOGLE_GENAI_USE_ENTERPRISE / VERTEXAI parsing and overrides."""
+    for env_var in (
+        'GOOGLE_GENAI_USE_VERTEXAI',
+        'GOOGLE_GENAI_USE_ENTERPRISE',
+    ):
+      for env_val, expected in (
+          (None, False),
+          ('', False),
+          ('0', False),
+          ('false', False),
+          ('FALSE', False),
+          ('yes', False),
+          ('1', True),
+          ('true', True),
+          ('TRUE', True),
+          (' True ', True),
+      ):
+        env = {} if env_val is None else {env_var: env_val}
+        with self.subTest(env_var=env_var, env_val=env_val):
+          with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(genai_model.is_vertexai_enabled(), expected)
+
+    # GOOGLE_GENAI_USE_ENTERPRISE takes precedence over
+    # GOOGLE_GENAI_USE_VERTEXAI when both are set (matching google-genai SDK).
+    with mock.patch.dict(
+        os.environ,
+        {
+            'GOOGLE_GENAI_USE_ENTERPRISE': 'true',
+            'GOOGLE_GENAI_USE_VERTEXAI': 'false',
+        },
+        clear=True,
+    ):
+      self.assertTrue(genai_model.is_vertexai_enabled())
+    with mock.patch.dict(
+        os.environ,
+        {
+            'GOOGLE_GENAI_USE_ENTERPRISE': 'false',
+            'GOOGLE_GENAI_USE_VERTEXAI': 'true',
+        },
+        clear=True,
+    ):
+      self.assertFalse(genai_model.is_vertexai_enabled())
+    with mock.patch.dict(
+        os.environ,
+        {
+            'GOOGLE_GENAI_USE_ENTERPRISE': '',
+            'GOOGLE_GENAI_USE_VERTEXAI': 'true',
+        },
+        clear=True,
+    ):
+      self.assertFalse(genai_model.is_vertexai_enabled())
+
+    with mock.patch.dict(
+        os.environ,
+        {
+            'GOOGLE_GENAI_USE_ENTERPRISE': 'true',
+            'GOOGLE_GENAI_USE_VERTEXAI': 'true',
+        },
+        clear=True,
+    ):
+      self.assertFalse(genai_model.is_vertexai_enabled(False))
+    with mock.patch.dict(os.environ, {}, clear=True):
+      self.assertTrue(genai_model.is_vertexai_enabled(True))
+
+  @mock.patch('google.genai.Client')
+  def test_api_key_auth_from_arg_and_env(self, mock_client):
+    """Checks explicit and GEMINI_API_KEY auth pass vertexai=False."""
+    with mock.patch.dict(
+        os.environ, {'GOOGLE_CLOUD_PROJECT': 'ambient-proj'}, clear=True
+    ):
+      genai_model.GenaiModel(model_name='m', gemini_api_key=' explicit-key ')
+      mock_client.assert_called_once_with(
+          vertexai=False, api_key='explicit-key'
+      )
+
+    mock_client.reset_mock()
+    for blank_arg in (None, '', '   '):
+      with self.subTest(blank_arg=blank_arg):
+        with mock.patch.dict(
+            os.environ, {'GEMINI_API_KEY': 'env-key'}, clear=True
+        ):
+          genai_model.GenaiModel(model_name='m', gemini_api_key=blank_arg)
+          mock_client.assert_called_once_with(vertexai=False, api_key='env-key')
+          mock_client.reset_mock()
+
+  @mock.patch('google.genai.Client')
+  def test_missing_auth_raises_even_with_cloud_project(self, mock_client):
+    """Checks GOOGLE_CLOUD_PROJECT alone does not opt into Vertex AI."""
+    with mock.patch.dict(
+        os.environ, {'GOOGLE_CLOUD_PROJECT': 'ambient-proj'}, clear=True
+    ):
+      with self.assertRaisesRegex(ValueError, 'Google API key not provided'):
+        genai_model.GenaiModel(model_name='m')
+    mock_client.assert_not_called()
+
+  @mock.patch('google.genai.Client')
+  def test_vertexai_auth_from_env_vars(self, mock_client):
+    """Checks Vertex AI client initialization from standard env vars."""
+    env = {
+        'GOOGLE_GENAI_USE_VERTEXAI': 'true',
+        'GOOGLE_CLOUD_PROJECT': 'my-proj',
+        'GOOGLE_CLOUD_LOCATION': 'us-central1',
+    }
+    with mock.patch.dict(os.environ, env, clear=True):
+      genai_model.GenaiModel(model_name='m', gemini_api_key='')
+    mock_client.assert_called_once_with(
+        vertexai=True, project='my-proj', location='us-central1'
+    )
+
+  @mock.patch('google.genai.Client')
+  def test_vertexai_auth_delegates_missing_project_and_location(
+      self, mock_client
+  ):
+    """Checks omitted project/location are delegated to google.genai.Client."""
+    with mock.patch.dict(
+        os.environ, {'GOOGLE_GENAI_USE_VERTEXAI': '1'}, clear=True
+    ):
+      genai_model.GenaiModel(model_name='m', gemini_api_key='   ')
+    mock_client.assert_called_once_with(vertexai=True)
+
+  @mock.patch('google.genai.Client')
+  def test_vertexai_kwargs_override_env_vars(self, mock_client):
+    """Checks explicit vertexai, project, and location kwargs take priority."""
+    env = {
+        'GOOGLE_GENAI_USE_VERTEXAI': 'false',
+        'GOOGLE_CLOUD_PROJECT': 'env-proj',
+        'GOOGLE_CLOUD_LOCATION': 'global',
+    }
+    with mock.patch.dict(os.environ, env, clear=True):
+      genai_model.GenaiModel(
+          model_name='m',
+          vertexai=True,
+          project='arg-proj',
+          location='europe-west1',
+      )
+    mock_client.assert_called_once_with(
+        vertexai=True, project='arg-proj', location='europe-west1'
+    )
+
+  @mock.patch('google.genai.Client')
+  def test_vertexai_false_overrides_env_for_api_key(self, mock_client):
+    """Checks vertexai=False forwards vertexai=False so SDK ignores env."""
+    with mock.patch.dict(
+        os.environ, {'GOOGLE_GENAI_USE_VERTEXAI': 'true'}, clear=True
+    ):
+      genai_model.GenaiModel(
+          model_name='m', gemini_api_key='key', vertexai=False
+      )
+    mock_client.assert_called_once_with(vertexai=False, api_key='key')
+
+  @mock.patch('google.genai.Client')
+  def test_enterprise_env_var_auth_and_precedence(self, mock_client):
+    """Checks GOOGLE_GENAI_USE_ENTERPRISE ADC mode and precedence."""
+    env = {
+        'GOOGLE_GENAI_USE_ENTERPRISE': 'true',
+        'GOOGLE_CLOUD_PROJECT': 'ent-proj',
+        'GOOGLE_CLOUD_LOCATION': 'us-central1',
+    }
+    with mock.patch.dict(os.environ, env, clear=True):
+      genai_model.GenaiModel(model_name='m', gemini_api_key='')
+    mock_client.assert_called_once_with(
+        vertexai=True, project='ent-proj', location='us-central1'
+    )
+
+    mock_client.reset_mock()
+    with mock.patch.dict(
+        os.environ,
+        {
+            'GOOGLE_GENAI_USE_ENTERPRISE': 'false',
+            'GOOGLE_GENAI_USE_VERTEXAI': 'true',
+            'GEMINI_API_KEY': 'env-key',
+        },
+        clear=True,
+    ):
+      genai_model.GenaiModel(model_name='m')
+    mock_client.assert_called_once_with(vertexai=False, api_key='env-key')
+
+  @mock.patch('google.genai.Client')
+  def test_vertexai_rejects_conflicting_api_keys(self, mock_client):
+    """Checks Vertex AI mode rejects explicit or ambient API keys."""
+    cases = (
+        ('explicit_arg', {'GOOGLE_GENAI_USE_VERTEXAI': 'true'}, 'arg-key'),
+        (
+            'gemini_env',
+            {'GOOGLE_GENAI_USE_VERTEXAI': 'true', 'GEMINI_API_KEY': 'env-key'},
+            None,
+        ),
+        (
+            'google_env',
+            {'GOOGLE_GENAI_USE_VERTEXAI': 'true', 'GOOGLE_API_KEY': 'g-key'},
+            None,
+        ),
+        (
+            'enterprise_arg',
+            {'GOOGLE_GENAI_USE_ENTERPRISE': 'true'},
+            'arg-key',
+        ),
+        (
+            'enterprise_gemini_env',
+            {
+                'GOOGLE_GENAI_USE_ENTERPRISE': 'true',
+                'GEMINI_API_KEY': 'env-key',
+            },
+            None,
+        ),
+        (
+            'with_project',
+            {
+                'GOOGLE_GENAI_USE_VERTEXAI': 'true',
+                'GOOGLE_CLOUD_PROJECT': 'p',
+                'GEMINI_API_KEY': 'env-key',
+            },
+            None,
+        ),
+    )
+    for label, env, api_key in cases:
+      with self.subTest(label=label):
+        with mock.patch.dict(os.environ, env, clear=True):
+          with self.assertRaisesRegex(ValueError, 'Cannot combine'):
+            genai_model.GenaiModel(model_name='m', gemini_api_key=api_key)
+    mock_client.assert_not_called()
+
+  @mock.patch('google.genai.Client')
+  def test_project_or_location_without_vertexai_raises(self, mock_client):
+    """Checks explicit project/location fail fast when Vertex AI is off."""
+    with mock.patch.dict(os.environ, {'GEMINI_API_KEY': 'key'}, clear=True):
+      with self.assertRaisesRegex(ValueError, 'require vertexai=True'):
+        genai_model.GenaiModel(model_name='m', project='p')
+      with self.assertRaisesRegex(ValueError, 'require vertexai=True'):
+        genai_model.GenaiModel(model_name='m', location='us-central1')
+    mock_client.assert_not_called()
+
+  def test_vertexai_real_client_init_with_project_and_location(self):
+    """Checks google.genai.Client accepts the Vertex AI kwargs."""
+    with mock.patch.dict(
+        os.environ,
+        {
+            'GOOGLE_GENAI_USE_VERTEXAI': 'true',
+            'GOOGLE_CLOUD_PROJECT': 'test-project',
+            'GOOGLE_CLOUD_LOCATION': 'us-central1',
+        },
+        clear=True,
+    ):
+      model = genai_model.GenaiModel(model_name='gemini-3.5-flash')
+    self.assertTrue(model.client.vertexai)
 
 
 class GenaiModelMaxConcurrentCallsTest(unittest.TestCase):

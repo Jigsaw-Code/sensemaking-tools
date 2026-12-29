@@ -132,10 +132,11 @@ async def main(args):
   )
 
   gemini_api_key = args.gemini_api_key or os.environ.get("GEMINI_API_KEY")
-  if not gemini_api_key:
+  if not gemini_api_key and not genai_model.is_vertexai_enabled():
     logging.error(
         "API key is required. Provide it via --gemini_api_key or GEMINI_API_KEY"
-        " environment variable."
+        " environment variable, or set GOOGLE_GENAI_USE_VERTEXAI=true to"
+        " authenticate with Vertex AI and ADC."
     )
     return
 

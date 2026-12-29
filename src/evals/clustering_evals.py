@@ -32,6 +32,7 @@ import pandas as pd
 from sklearn import metrics as sklearn_metrics
 
 from src.evals import embeddings_lib
+from src.models import genai_model
 
 _OTHER_CLUSTER_LABEL = "other"
 _PER_CLUSTER_COLUMNS: tuple[str, ...] = (
@@ -678,7 +679,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
   parser.add_argument(
       "--gemini_api_key",
       default=None,
-      help="Google GenAI API key. Falls back to GEMINI_API_KEY env var.",
+      help=(
+          "Google GenAI API key. Falls back to GEMINI_API_KEY env var. Omit"
+          " when using Vertex AI with ADC (GOOGLE_GENAI_USE_VERTEXAI=true)."
+      ),
   )
   return parser
 
@@ -703,9 +707,11 @@ def main(argv: Sequence[str] | None = None) -> None:
   args = build_arg_parser().parse_args(argv)
   config = config_from_args(args)
   api_key = args.gemini_api_key or os.environ.get("GEMINI_API_KEY")
-  if not api_key:
+  if not api_key and not genai_model.is_vertexai_enabled():
     raise ValueError(
-        "API key is required. Provide --gemini_api_key or set GEMINI_API_KEY."
+        "API key is required unless Vertex AI ADC is enabled. Provide"
+        " --gemini_api_key, set GEMINI_API_KEY, or set"
+        " GOOGLE_GENAI_USE_VERTEXAI=true."
     )
   with embeddings_lib.GenaiEmbeddingsClient(
       api_key=api_key,

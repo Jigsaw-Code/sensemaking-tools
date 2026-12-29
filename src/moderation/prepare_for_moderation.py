@@ -38,6 +38,7 @@ from google.cloud import dlp_v2
 from src.evals.eval_metrics import INPUT_EVAL_METRICS
 from src.get_gemini_scores_lib import ContentScorer
 from src.models import decision
+from src.models import genai_model
 from src.get_perspective_scores_lib import init_client
 from src.get_perspective_scores_lib import score_text
 from src.qualtrics.process_qualtrics_output import DataType
@@ -290,13 +291,14 @@ def main() -> None:
   if (
       args.scorer_type == "GEMINI"
       and not gemini_api_key
+      and not genai_model.is_vertexai_enabled()
       and not decision.decision_enabled()
   ):
     print(
         "Error: --scorer_type GEMINI needs --gemini_api_key or the"
-        " GEMINI_API_KEY environment variable, or"
-        " DECISION_ENDPOINT_TYPE=systemone to score with a System One"
-        " decision model.",
+        " GEMINI_API_KEY environment variable, GOOGLE_GENAI_USE_VERTEXAI=true"
+        " for Vertex AI with ADC, or DECISION_ENDPOINT_TYPE=systemone to score"
+        " with a System One decision model.",
         file=sys.stderr,
     )
     sys.exit(1)
@@ -358,6 +360,22 @@ def main() -> None:
     )
     df = df.drop(columns=_INPUT_EVAL_TEXT_COL)
 
+  scorer = None
+  if args.scorer_type == "GEMINI":
+    decision_model = decision.decision_client()
+    if decision_model is not None:
+      print(
+          f"Using System One ({decision_model.model}) for moderation scoring..."
+      )
+    else:
+      print(f"Using Gemini ({args.model_name}) for moderation scoring...")
+    # Construct ContentScorer before running Cloud DLP so conflicting Vertex AI
+    # / API-key configurations fail fast without incurring DLP calls.
+    scorer = ContentScorer(
+        gemini_api_key=gemini_api_key,
+        model_name=args.model_name,
+    )
+
   dlp_df = df[text_column].apply(
       lambda t: pd.Series(get_dlp_scores(dlp_client, str(t), text_splitter))
   )
@@ -367,18 +385,7 @@ def main() -> None:
   attributes_to_score = ["TOXICITY", "SEVERE_TOXICITY", "PROFANITY"]
 
   if args.scorer_type == "GEMINI":
-    decision_model = decision.decision_client()
-    if decision_model is not None:
-      print(
-          f"Using System One ({decision_model.model}) for moderation scoring..."
-      )
-    else:
-      print(f"Using Gemini ({args.model_name}) for moderation scoring...")
-    scorer = ContentScorer(
-        gemini_api_key=gemini_api_key or "",
-        model_name=args.model_name,
-    )
-
+    assert scorer is not None
     # Batch Scoring with Gemini
     scoring_tasks = []
     for idx, row in df.iterrows():

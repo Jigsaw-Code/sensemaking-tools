@@ -31,6 +31,7 @@ import pandas as pd
 from src import get_perspective_scores_lib
 from src.get_gemini_scores_lib import ContentScorer
 from src.models import decision
+from src.models import genai_model
 
 # Read by src/report_ui/data.js (BRIDGING_COLUMN) to order quotes; keep the
 # two in sync if this is renamed.
@@ -313,13 +314,14 @@ if __name__ == "__main__":
       args.scorer_type == "GEMINI"
       and os.getenv("MODEL_ENDPOINT_TYPE", "google_genai") == "google_genai"
       and not gemini_api_key
+      and not genai_model.is_vertexai_enabled()
       and not decision.decision_enabled()
   ):
     print(
         "Error: --scorer_type GEMINI needs --gemini_api_key or the"
-        " GEMINI_API_KEY environment variable, or"
-        " DECISION_ENDPOINT_TYPE=systemone to score with a System One"
-        " decision model."
+        " GEMINI_API_KEY environment variable, GOOGLE_GENAI_USE_VERTEXAI=true"
+        " for Vertex AI with ADC, or DECISION_ENDPOINT_TYPE=systemone to score"
+        " with a System One decision model."
     )
     exit(1)
 

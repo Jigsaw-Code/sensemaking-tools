@@ -1,4 +1,6 @@
 import asyncio
+import os
+import sys
 import unittest
 from unittest import mock
 
@@ -148,6 +150,44 @@ class RunEvalsTest(unittest.TestCase):
 
     pd.testing.assert_frame_equal(result_df, self.world_model_df)
     self.assertNotIn("topic_score", result_df.loc[0, "propositions"].columns)
+
+  @mock.patch(
+      "src.propositions.run_evals.run_agreement_evals_on_r2",
+      new_callable=mock.AsyncMock,
+  )
+  @mock.patch("src.propositions.world_model_util.read_csv_to_dataframe")
+  @mock.patch("src.propositions.run_evals.genai_model.GenaiModel")
+  def test_main_allows_vertexai_adc_and_skips_when_unconfigured(
+      self, mock_genai_cls, mock_read_csv, mock_run_agreement
+  ):
+    """Tests main() proceeds with Vertex AI ADC and stops without auth."""
+    mock_read_csv.return_value = self.df_r2
+    mock_result_df = mock.MagicMock()
+    mock_run_agreement.return_value = mock_result_df
+    test_args = [
+        "run_evals.py",
+        "--eval_type=agreement_on_topic",
+        "--r2_input_file=in.csv",
+        "--output_file=out.csv",
+    ]
+    with (
+        mock.patch.dict(
+            os.environ, {"GOOGLE_GENAI_USE_VERTEXAI": "true"}, clear=True
+        ),
+        mock.patch.object(sys, "argv", test_args),
+    ):
+      asyncio.run(run_evals.main())
+    mock_genai_cls.assert_called_once_with(
+        model_name="gemini-1.5-flash-latest", gemini_api_key=None
+    )
+
+    mock_genai_cls.reset_mock()
+    with (
+        mock.patch.dict(os.environ, {}, clear=True),
+        mock.patch.object(sys, "argv", test_args),
+    ):
+      asyncio.run(run_evals.main())
+    mock_genai_cls.assert_not_called()
 
 
 if __name__ == "__main__":

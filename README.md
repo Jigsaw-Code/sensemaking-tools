@@ -30,7 +30,7 @@ Before you begin, ensure you have the following installed:
 
 * **Python 3** and **pip3**
 * **Node.js** and **NPM** (required for the interactive visualization step)
-* A **Gemini API Key** (and optionally a Google Cloud API Key for DLP)
+* A **Gemini API Key** — or a **Google Cloud project with Vertex AI** authenticated via Application Default Credentials (ADC) — and optionally a Google Cloud API Key for DLP
 
 Install the Python dependencies by running:
 
@@ -106,6 +106,38 @@ python3 -m src.categorization_runner \
 * #### `--max_concurrent_calls N` (or `-c N`): Maximum number of concurrent LLM API calls, applied to every stage of categorization. Defaults to 100 for Gemini and 20 for open models. Must be at least 1.
 
   * #### **Considerations**: Lower this (e.g. `-c 5`) if you hit rate limit or quota errors, or are using an API key with low quota. Higher values finish faster but consume quota more quickly.
+
+##### Running with Vertex AI (Application Default Credentials)
+
+Instead of passing a Gemini API key, you can authenticate against **Vertex AI** using **Application Default Credentials (ADC)** (for example via `gcloud auth application-default login`, `GOOGLE_APPLICATION_CREDENTIALS`, or an attached GCP service account) with the standard `google-genai` environment variables:
+
+```shell
+# Authenticate locally if not using a service account / GOOGLE_APPLICATION_CREDENTIALS
+gcloud auth application-default login
+
+# Enable Vertex AI mode (accepts "true" or "1", case-insensitive;
+# GOOGLE_GENAI_USE_ENTERPRISE is also recognized and takes precedence if set)
+export GOOGLE_GENAI_USE_VERTEXAI="true"
+
+# Optional if your ADC credentials already provide a default/quota project
+export GOOGLE_CLOUD_PROJECT="your-gcp-project-id"
+
+# Optional; defaults to "global" in google-genai >= 3.x (or specify a region like "us-central1" or "europe-west1")
+export GOOGLE_CLOUD_LOCATION="global"
+```
+
+Note that `GOOGLE_CLOUD_LOCATION="global"` does not guarantee regional data residency. If your workload requires data residency in a specific region (for example, in the EU), set `GOOGLE_CLOUD_LOCATION` to that region explicitly.
+
+Keep `GEMINI_API_KEY` and `GOOGLE_API_KEY` unset and omit `--gemini_api_key` (passing both an API key and `GOOGLE_GENAI_USE_VERTEXAI=true` / `GOOGLE_GENAI_USE_ENTERPRISE=true` raises an error; setting `GOOGLE_CLOUD_PROJECT` without enabling Vertex AI does not enable Vertex AI). Then run the pipeline steps without `--gemini_api_key`, for example:
+
+```shell
+python3 -m src.categorization_runner \
+  --input_file <OUTPUT_DIR>/processed.csv \
+  --output_dir <OUTPUT_DIR>/categorization \
+  --additional_context_file src/default-additional-context.md
+```
+
+This applies across `GenaiModel`-backed pipeline and evaluation runners (`categorization_runner`, `get_bridging_scores`, `moderation.prepare_for_moderation`, `generate_report_text`, `propositions.proposition_generator`, `proposition_refinement.main`, `proposition_simplification_runner`, `simulated_jury.main`, `translate_csv`, `propositions.run_evals`, `evals.evals`, `evals.clustering_evals`, and the `transcripts` runners). Workflow shell wrappers that require `GEMINI_API_KEY` (`run_all_evals.sh`, `run_public_goals.sh`, `run_actionable_proposals.sh`), direct `genai.Client` callers under `src/insights/`, `google-antigravity` agentic refinement, and `GCLOUD_API_KEY` (for Perspective/DLP) are unchanged.
 
 ##### Running with Gemma (and other open models)
 

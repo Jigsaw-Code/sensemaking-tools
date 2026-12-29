@@ -25,6 +25,7 @@ from src.social_choice import bridging
 from src.social_choice import proportional_approval_voting
 from src import participation
 from src import runner_utils
+from src.models import genai_model
 from src.models import model_factory
 
 DEFAULT_SIMULATED_JURY_MODEL_NAME = "gemini-3.5-flash-lite"
@@ -1352,10 +1353,13 @@ async def main():
   if (
       os.environ.get("MODEL_ENDPOINT_TYPE", "google_genai") == "google_genai"
       and not gemini_api_key
+      and not genai_model.is_vertexai_enabled()
   ):
     raise ValueError(
         "Gemini API key not provided. Please set the GEMINI_API_KEY environment"
-        " variable or use the --gemini_api_key argument."
+        " variable or use the --gemini_api_key argument, or set"
+        " GOOGLE_GENAI_USE_VERTEXAI=true to authenticate with Vertex AI and"
+        " ADC."
     )
 
   sim_jury_model = model_factory.get_model(
