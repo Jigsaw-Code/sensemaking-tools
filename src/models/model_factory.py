@@ -191,7 +191,7 @@ def get_model(
   endpoint when ``endpoint_type`` and ``MODEL_ENDPOINT_TYPE`` are unset.
 
   Args:
-      model_name: Name of the model (e.g., 'gemini-2.5-flash', 'gemma-4').
+      model_name: Name of the model (e.g., 'gemini-3.5-flash', 'gemma-4').
       endpoint_type: Optional explicit endpoint type override
         (``'google_genai'`` or ``'openai_api_compatible'``).
       endpoint_url: Optional explicit OpenAI-compatible endpoint URL override.
