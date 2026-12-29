@@ -212,29 +212,6 @@ class SimulatedJuryTest(unittest.TestCase):
     with self.assertRaises(ValueError):
       simulated_jury.parse_llm_ranking_response({'text': result}, job)
 
-  def test_batched_implementation(self):
-    # Test with an iterable that is a multiple of the batch size
-    self.assertEqual(
-        list(simulated_jury.batched('ABCDEF', 3)),
-        [('A', 'B', 'C'), ('D', 'E', 'F')],
-    )
-    # Test with an iterable that is not a multiple of the batch size
-    self.assertEqual(
-        list(simulated_jury.batched('ABCDEFG', 3)),
-        [('A', 'B', 'C'), ('D', 'E', 'F'), ('G',)],
-    )
-    # Test with an empty iterable
-    self.assertEqual(list(simulated_jury.batched('', 3)), [])
-    # Test with a batch size of 1
-    self.assertEqual(
-        list(simulated_jury.batched('ABC', 1)), [('A',), ('B',), ('C',)]
-    )
-    # Test with a batch size larger than the iterable
-    self.assertEqual(list(simulated_jury.batched('ABC', 5)), [('A', 'B', 'C')])
-    # Test that it raises a ValueError for n < 1
-    with self.assertRaises(ValueError):
-      list(simulated_jury.batched('ABC', 0))
-
   def test_parse_llm_ranking_response_missing_answer_tags(self):
     result = '<thinking>reasoning</thinking>A > B > C'
     job = {'shuffled_statements': ['Statement A', 'Statement B', 'Statement C']}
@@ -347,6 +324,64 @@ class SimulatedJuryTest(unittest.TestCase):
     self.assertTrue(
         any('non-canonical scale' in entry for entry in captured_logs.output)
     )
+
+  def test_run_simulated_jury_shuffles_before_batching_per_participant(self):
+    participants_df = pd.DataFrame([
+        {'participant_id': 'p1', 'survey_text': 'Participant 1'},
+        {'participant_id': 'p2', 'survey_text': 'Participant 2'},
+    ])
+    statements = ['S0', 'S1', 'S2', 'S3', 'S4']
+    original_statements = list(statements)
+
+    def _reverse_all(items, k):
+      self.assertEqual(k, len(original_statements))
+      return list(reversed(items))
+
+    def _rotate_left_two(items, k):
+      self.assertEqual(k, len(original_statements))
+      return list(items[2:]) + list(items[:2])
+
+    transforms = iter([_reverse_all, _rotate_left_two])
+    model = _FakeModel()
+    with (
+        decision.use_decision_client(None),
+        mock.patch.object(
+            simulated_jury.random,
+            'sample',
+            side_effect=lambda items, k: next(transforms)(items, k),
+        ) as mock_sample,
+        mock.patch.object(
+            model,
+            'process_prompts_concurrently',
+            wraps=model.process_prompts_concurrently,
+        ) as mock_process,
+    ):
+      results_df, _ = asyncio.run(
+          simulated_jury.run_simulated_jury(
+              participants_df=participants_df,
+              statements=statements,
+              voting_mode=simulated_jury.VotingMode.APPROVAL,
+              model=model,
+              batch_size=2,
+          )
+      )
+
+    self.assertEqual(statements, original_statements)
+    self.assertEqual(mock_sample.call_count, 2)
+    jobs = mock_process.call_args.args[0]
+    batches_by_participant = {'p1': [], 'p2': []}
+    for job in jobs:
+      batches_by_participant[job['participant_rid']].append(
+          job['shuffled_statements']
+      )
+    self.assertEqual(
+        batches_by_participant['p1'], [['S4', 'S3'], ['S2', 'S1'], ['S0']]
+    )
+    self.assertEqual(
+        batches_by_participant['p2'], [['S2', 'S3'], ['S4', 'S0'], ['S1']]
+    )
+    for _, row in results_df.iterrows():
+      self.assertEqual(set(row['result'].keys()), set(original_statements))
 
   def test_approval_scale_values_and_options(self):
     scale_values = simulated_jury.ApprovalScale.values()

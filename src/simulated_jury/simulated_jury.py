@@ -3,24 +3,11 @@ Library for running simulated juries.
 """
 
 import functools
+import itertools
 import time
 from enum import Enum
 from typing import List
-# try:
-#     from itertools import batched
-# except ImportError:
-from itertools import islice
 from google.genai import types as genai_types
-
-
-# Backport of itertools.batched for python<3.12
-def batched(iterable, n):
-  "batched('ABCDEFG', 3) --> ABC DEF G"
-  if n < 1:
-    raise ValueError("n must be at least one")
-  it = iter(iterable)
-  while batch := tuple(islice(it, n)):
-    yield batch
 
 
 import logging
@@ -513,12 +500,16 @@ async def run_simulated_jury(
   )
 
   for i, (_, row) in enumerate(participants_df.iterrows()):
+    # Shuffle all statements before batching so input-order groups are mixed
+    # across batches rather than only shuffled within fixed contiguous slices.
+    shuffled_statements = random.sample(statements, len(statements))
     # Create multiple jobs for this participant, one for each batch
     for j, batch_statements_tuple in enumerate(
-        batched(statements, batch_size or len(statements))
+        itertools.batched(
+            shuffled_statements, batch_size or len(shuffled_statements)
+        )
     ):
       shuffled_batch = list(batch_statements_tuple)
-      random.shuffle(shuffled_batch)
 
       prompt = generate_vote_prompt(
           row["participant_id"],
