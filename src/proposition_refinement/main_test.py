@@ -298,6 +298,67 @@ class PropositionRefinementMainTest(unittest.TestCase):
     )
 
   @patch(
+      "src.proposition_refinement.main.nuanced_propositions.combine_propositions",
+      new_callable=AsyncMock,
+  )
+  def test_generate_nuanced_propositions_raises_without_checkpointing_on_error(
+      self, mock_combine_props
+  ):
+    """Verifies failed combine_propositions raises before saving checkpoint."""
+    topic_level_df = pd.DataFrame({
+        "topic": ["T1"],
+        "propositions": [
+            pd.DataFrame({"proposition": ["p1"], "selected": [True]})
+        ],
+    })
+    world_model = {"topic_level_results": topic_level_df}
+
+    mock_combine_props.return_value = (
+        pd.DataFrame({"result": [{"error": "API error"}]}),
+        pd.DataFrame(),
+        0.0,
+        1.0,
+    )
+    with self.assertRaisesRegex(RuntimeError, "API error"):
+      asyncio.run(
+          proposition_refinement_main.generate_nuanced_propositions(
+              world_model, self.mock_args, MagicMock()
+          )
+      )
+    self.mock_pickle_dump.assert_not_called()
+
+    mock_combine_props.return_value = (
+        pd.DataFrame({"result": [""]}),
+        pd.DataFrame({"is_complete_failure": [True]}),
+        0.0,
+        1.0,
+    )
+    with self.assertRaisesRegex(RuntimeError, "is_complete_failure"):
+      asyncio.run(
+          proposition_refinement_main.generate_nuanced_propositions(
+              world_model, self.mock_args, MagicMock()
+          )
+      )
+    self.mock_pickle_dump.assert_not_called()
+
+  @patch("src.proposition_refinement.main.logging.warning")
+  def test_get_nuanced_propositions_list_handles_legacy_error_checkpoint(
+      self, mock_warning
+  ):
+    """Verifies legacy error checkpoints log a warning and return []."""
+    world_model = {
+        "nuanced_propositions": pd.DataFrame(
+            {"result": [{"error": "old checkpoint error"}]}
+        )
+    }
+    result = proposition_refinement_main._get_nuanced_propositions_list(
+        world_model
+    )
+    self.assertEqual(result, [])
+    mock_warning.assert_called_once()
+    self.assertIn("old checkpoint error", str(mock_warning.call_args))
+
+  @patch(
       "src.proposition_refinement.main.simulated_jury.run_simulated_jury",
       new_callable=AsyncMock,
   )

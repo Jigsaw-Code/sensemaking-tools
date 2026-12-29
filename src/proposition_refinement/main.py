@@ -970,7 +970,7 @@ async def generate_nuanced_propositions(world_model, args, nuanced_props_model):
       "num_nuanced_combinations",
       nuanced_propositions.DEFAULT_NUM_COMBINATIONS,
   )
-  generated_nuanced_propositions_df, _, _, _ = (
+  generated_nuanced_propositions_df, stats_df, _, _ = (
       await nuanced_propositions.combine_propositions(
           top_propositions_by_topic,
           model=nuanced_props_model,
@@ -978,30 +978,28 @@ async def generate_nuanced_propositions(world_model, args, nuanced_props_model):
           num_combinations=num_combinations,
       )
   )
+  # Validate before checkpointing so error placeholders or complete failures
+  # are never persisted as a completed stage.
+  nuanced_propositions.extract_nuanced_propositions(
+      generated_nuanced_propositions_df, stats_df=stats_df
+  )
   world_model["nuanced_propositions"] = generated_nuanced_propositions_df
   return world_model
 
 
 def _get_nuanced_propositions_list(world_model):
   """Extracts the list of nuanced propositions from the world model."""
-  generated_nuanced_propositions_df = world_model.get(
-      "nuanced_propositions", pd.DataFrame()
-  )
-  nuanced_propositions_list = []
-  if (
-      not generated_nuanced_propositions_df.empty
-      and "result" in generated_nuanced_propositions_df.columns
-  ):
-    res = generated_nuanced_propositions_df.iloc[0]["result"]
-    if res and isinstance(res, list):
-      nuanced_propositions_list = res
-    elif res and isinstance(res, str):
-      print("Parsing nuanced propositions from string format.")
-      propositions = [line.strip() for line in res.split("\n") if line.strip()]
-      nuanced_propositions_list = [
-          re.sub(r"^\s*\d+\.\s*", "", prop) for prop in propositions
-      ]
-  return nuanced_propositions_list
+  try:
+    return nuanced_propositions.extract_nuanced_propositions(
+        world_model.get("nuanced_propositions")
+    )
+  except RuntimeError as exc:
+    logging.warning(
+        "Failed to extract nuanced propositions from checkpoint; continuing"
+        " with empty list: %s",
+        exc,
+    )
+    return []
 
 
 @pipeline_stage(

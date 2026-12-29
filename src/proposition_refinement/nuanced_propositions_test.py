@@ -2,6 +2,8 @@ import asyncio
 import unittest
 from unittest import mock
 
+import pandas as pd
+
 from src.proposition_refinement import nuanced_propositions
 
 
@@ -68,6 +70,75 @@ class NuancedPropositionsTest(unittest.TestCase):
     self.assertIn("Generate 8 new propositions", jobs[0]["prompt"])
     self.assertIn("numbered list of 8 new propositions", jobs[0]["prompt"])
     self.assertIn("District context", jobs[0]["prompt"])
+
+  def test_parse_nuanced_propositions(self):
+    self.assertEqual(
+        nuanced_propositions.parse_nuanced_propositions(
+            {"text": "1. First prop\n\n  2.  Second prop  \n3. \n"}, {}
+        ),
+        ["First prop", "Second prop"],
+    )
+    self.assertEqual(
+        nuanced_propositions.parse_nuanced_propositions({"text": ""}, {}),
+        [],
+    )
+
+  def test_extract_nuanced_propositions_from_list(self):
+    results_df = pd.DataFrame(
+        [{"result": ["1. First prop", "  Second prop  ", ""]}]
+    )
+    self.assertEqual(
+        nuanced_propositions.extract_nuanced_propositions(results_df),
+        ["First prop", "Second prop"],
+    )
+
+  def test_extract_nuanced_propositions_from_numbered_string(self):
+    results_df = pd.DataFrame(
+        [{"result": "1. Alpha statement\n\n2. Beta statement\n  3. Gamma  "}]
+    )
+    self.assertEqual(
+        nuanced_propositions.extract_nuanced_propositions(results_df),
+        ["Alpha statement", "Beta statement", "Gamma"],
+    )
+
+  def test_extract_nuanced_propositions_empty_or_none_returns_empty_list(self):
+    self.assertEqual(
+        nuanced_propositions.extract_nuanced_propositions(None), []
+    )
+    self.assertEqual(
+        nuanced_propositions.extract_nuanced_propositions(pd.DataFrame()), []
+    )
+    self.assertEqual(
+        nuanced_propositions.extract_nuanced_propositions(
+            pd.DataFrame([{"result": None}])
+        ),
+        [],
+    )
+
+  def test_extract_nuanced_propositions_raises_on_error_dict(self):
+    results_df = pd.DataFrame(
+        [{"result": {"error": "Failed after 3 attempts"}}]
+    )
+    with self.assertRaisesRegex(RuntimeError, "Failed after 3 attempts"):
+      nuanced_propositions.extract_nuanced_propositions(results_df)
+
+  def test_extract_nuanced_propositions_raises_on_complete_failure_stats(self):
+    results_df = pd.DataFrame([{"result": ""}])
+    stats_df = pd.DataFrame([{"is_complete_failure": True}])
+    with self.assertRaisesRegex(RuntimeError, "is_complete_failure=True"):
+      nuanced_propositions.extract_nuanced_propositions(results_df, stats_df)
+
+  def test_extract_nuanced_propositions_raises_on_complete_failure_in_results(
+      self,
+  ):
+    results_df = pd.DataFrame([{"result": [], "is_complete_failure": True}])
+    with self.assertRaisesRegex(RuntimeError, "is_complete_failure=True"):
+      nuanced_propositions.extract_nuanced_propositions(results_df)
+
+  def test_extract_nuanced_propositions_raises_on_unexpected_type(self):
+    results_df = pd.DataFrame([{"result": 42}])
+    with self.assertRaisesRegex(ValueError, "Unexpected result type"):
+      nuanced_propositions.extract_nuanced_propositions(results_df)
 
 
 if __name__ == "__main__":

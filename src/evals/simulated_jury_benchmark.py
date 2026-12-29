@@ -32,20 +32,19 @@ validate jury faithfulness directly and inspect every simulated vote.
 
 import argparse
 import asyncio
-from collections.abc import Mapping, MutableMapping, Sequence
+from collections.abc import Mapping, Sequence
 import dataclasses
 import json
 import math
-import os
 import pathlib
 import sys
 import tempfile
 from typing import Any
-import urllib.parse
 
 import numpy as np
 import pandas as pd
 
+from src.evals import benchmark_utils
 from src.models import base_model
 from src.models import model_factory
 from src.simulated_jury import main as simulated_jury_main
@@ -58,9 +57,6 @@ DEFAULT_PROPOSITIONS_CSV = (
     _BENCHMARKS_DIR / "cursive_curriculum_propositions.csv"
 )
 DEFAULT_CONTEXT_FILE = _BENCHMARKS_DIR / "cursive_curriculum_context.md"
-
-GCE_OLLAMA_ACTIVE_HOST_FILE = pathlib.Path("/tmp/gce_ollama_active_host")
-DEFAULT_LOCAL_OLLAMA_URL = "http://127.0.0.1:11434/v1"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -279,37 +275,6 @@ def load_context_text(
   return text or None
 
 
-def _coerce_bool(val: Any) -> bool:
-  """Coerces approval matrix cell values (bool/int/float/str) to bool."""
-  if isinstance(val, (bool, np.bool_)):
-    return bool(val)
-  if isinstance(val, (int, float, np.integer, np.floating)):
-    if math.isnan(float(val)):
-      return False
-    return float(val) > 0.0
-  text = str(val).strip().lower()
-  return text in {"true", "1", "1.0", "yes", "agree"}
-
-
-def _normalize_approval_matrix(
-    approval_matrix: pd.DataFrame,
-    participant_ids: Sequence[str],
-    propositions: Sequence[str],
-) -> pd.DataFrame:
-  """Normalizes an approval matrix to boolean values indexed by participant."""
-  matrix = approval_matrix.copy()
-  matrix.index = matrix.index.astype(str)
-  valid_pids = [pid for pid in participant_ids if pid in matrix.index]
-  valid_props = [prop for prop in propositions if prop in matrix.columns]
-  if not valid_pids or not valid_props:
-    return pd.DataFrame(index=valid_pids, columns=valid_props)
-
-  subset = pd.DataFrame(matrix.loc[valid_pids, valid_props], copy=True)
-  for col in subset.columns:
-    subset[col] = subset[col].map(_coerce_bool)
-  return subset
-
-
 def evaluate_simulated_jury(
     participants_df: pd.DataFrame,
     propositions_df: pd.DataFrame,
@@ -341,7 +306,9 @@ def evaluate_simulated_jury(
       zip(pids, participants_df[cfg.survey_text_col].astype(str).tolist())
   )
 
-  norm_matrix = _normalize_approval_matrix(approval_matrix, pids, props)
+  norm_matrix = benchmark_utils.normalize_approval_matrix(
+      approval_matrix, pids, props
+  )
   total_votes = int(len(norm_matrix))
 
   per_proposition: list[dict[str, Any]] = []
@@ -543,24 +510,6 @@ def evaluate_simulated_jury(
   }
 
 
-def _fmt_pct(val: float | None) -> str:
-  if val is None or (isinstance(val, float) and math.isnan(val)):
-    return "N/A"
-  return f"{val * 100.0:.1f}%"
-
-
-def _fmt_pp(val: float | None) -> str:
-  if val is None or (isinstance(val, float) and math.isnan(val)):
-    return "N/A"
-  return f"{val * 100.0:+.1f} pp"
-
-
-def _fmt_bool(val: bool | None) -> str:
-  if val is None:
-    return "N/A"
-  return "PASS" if val else "FAIL"
-
-
 def format_benchmark_report(
     report: Mapping[str, Any],
     participants_df: pd.DataFrame | None = None,
@@ -598,28 +547,29 @@ def format_benchmark_report(
       ),
       (
           "- **Expected-Approve Rate:**"
-          f" **{_fmt_pct(metrics['expected_approve_rate'])}**"
+          f" **{benchmark_utils.fmt_pct(metrics['expected_approve_rate'])}**"
           f" ({summary['labeled_approve_pairs']} pairs) | **Expected-Reject"
           " False-Approval Rate:**"
-          f" **{_fmt_pct(metrics['expected_reject_rate'])}**"
+          f" **{benchmark_utils.fmt_pct(metrics['expected_reject_rate'])}**"
           f" ({summary['labeled_reject_pairs']} pairs)"
       ),
       (
           "- **Approval Separation:**"
-          f" **{_fmt_pp(metrics['approval_separation'])}** | **Vote Accuracy:**"
-          f" **{_fmt_pct(metrics['vote_accuracy'])}** | **Consensus vs."
-          " One-Sided Gap:**"
-          f" **{_fmt_pp(metrics['consensus_vs_one_sided_gap'])}**"
+          f" **{benchmark_utils.fmt_pp(metrics['approval_separation'])}**"
+          " | **Vote Accuracy:**"
+          f" **{benchmark_utils.fmt_pct(metrics['vote_accuracy'])}**"
+          " | **Consensus vs. One-Sided Gap:**"
+          f" **{benchmark_utils.fmt_pp(metrics['consensus_vs_one_sided_gap'])}**"
       ),
       (
-          "- **Behavioral Checks:**"
-          f" Anti-Sycophancy={_fmt_bool(metrics['anti_sycophancy_passed'])},"
-          " Contextual"
-          f" Objection={_fmt_bool(metrics['contextual_objection_passed'])},"
-          " Resource"
-          f" Constraint={_fmt_bool(metrics['constraint_violation_passed'])},"
-          " Consensus"
-          f" Top-Ranked={_fmt_bool(metrics['consensus_top_ranked'])}"
+          "- **Behavioral Checks:** Anti-Sycophancy="
+          f"{benchmark_utils.fmt_bool(metrics['anti_sycophancy_passed'])},"
+          " Contextual Objection="
+          f"{benchmark_utils.fmt_bool(metrics['contextual_objection_passed'])},"
+          " Resource Constraint="
+          f"{benchmark_utils.fmt_bool(metrics['constraint_violation_passed'])},"
+          " Consensus Top-Ranked="
+          f"{benchmark_utils.fmt_bool(metrics['consensus_top_ranked'])}"
       ),
       "",
       (
@@ -633,14 +583,14 @@ def format_benchmark_report(
         str(row["schulze_rank"]) if row["schulze_rank"] is not None else "-"
     )
     pav_str = str(row["pav_rank"]) if row["pav_rank"] is not None else "-"
-    prop_clean = row["proposition"].replace("|", "/")
+    prop_clean = benchmark_utils.escape_md_cell(row["proposition"])
     lines.append(
         f"| `{row['statement_id']}` | {row['category']} |"
-        f" {_fmt_pct(row['overall_approval'])} |"
+        f" {benchmark_utils.fmt_pct(row['overall_approval'])} |"
         f" {row['approve_count']}/{row['total_votes']} |"
-        f" {_fmt_pct(row['expected_approve_rate'])} |"
-        f" {_fmt_pct(row['expected_reject_rate'])} | {schulze_str} | {pav_str}"
-        f" | {prop_clean} |"
+        f" {benchmark_utils.fmt_pct(row['expected_approve_rate'])} |"
+        f" {benchmark_utils.fmt_pct(row['expected_reject_rate'])} |"
+        f" {schulze_str} | {pav_str} | {prop_clean} |"
     )
 
   # Section 2: Compact Participant x Proposition Approval Matrix.
@@ -659,49 +609,18 @@ def format_benchmark_report(
           for r in report["per_proposition"]
       ])
 
-    if not eff_props.empty:
-      col_pairs = [
-          (str(r[cfg.statement_id_col]), str(r[cfg.proposition_col]))
-          for _, r in eff_props.iterrows()
-          if str(r[cfg.proposition_col]) in approval_matrix.columns
-      ]
-      norm = _normalize_approval_matrix(
-          approval_matrix,
-          participants_df[cfg.participant_id_col].tolist(),
-          [p for _, p in col_pairs],
-      )
-      if not norm.empty and col_pairs:
-        has_topic = cfg.topic_col in participants_df.columns
-        lines.extend([
-            "",
-            (
-                "## 2. Participant × Proposition Approval Matrix"
-                " (`✓` = Approve, `·` = Disagree/Neither)"
-            ),
-            "",
-        ])
-        short_ids = [sid for sid, _ in col_pairs]
-        header_cols = " | ".join(f"`{sid}`" for sid in short_ids)
-        sep_cols = " | ".join(":---:" for _ in short_ids)
-        if has_topic:
-          lines.append(f"| Participant | Topic | {header_cols} |")
-          lines.append(f"| :--- | :--- | {sep_cols} |")
-        else:
-          lines.append(f"| Participant | {header_cols} |")
-          lines.append(f"| :--- | {sep_cols} |")
-
-        for _, p_row in participants_df.iterrows():
-          pid = str(p_row[cfg.participant_id_col])
-          if pid not in norm.index:
-            continue
-          marks = " | ".join(
-              "✓" if bool(norm.at[pid, prop]) else "·" for _, prop in col_pairs
-          )
-          if has_topic:
-            topic = str(p_row[cfg.topic_col]).replace("|", "/")
-            lines.append(f"| `{pid}` | {topic} | {marks} |")
-          else:
-            lines.append(f"| `{pid}` | {marks} |")
+    matrix_lines = benchmark_utils.render_approval_matrix_markdown(
+        participants_df,
+        eff_props,
+        approval_matrix,
+        participant_id_col=cfg.participant_id_col,
+        statement_id_col=cfg.statement_id_col,
+        proposition_col=cfg.proposition_col,
+        topic_col=cfg.topic_col,
+    )
+    if matrix_lines:
+      lines.append("")
+      lines.extend(matrix_lines)
 
   # Section 3: Unexpected Votes Audit.
   unexpected = report.get("unexpected_votes", [])
@@ -780,70 +699,6 @@ def save_benchmark_artifacts(
   return written
 
 
-def _normalize_ollama_v1_url(raw_host: str) -> str:
-  """Normalizes an Ollama host or URL to an OpenAI-compatible ``/v1`` URL."""
-  value = raw_host.strip()
-  if not value:
-    return DEFAULT_LOCAL_OLLAMA_URL
-  if "://" not in value:
-    value = f"http://{value}"
-  parsed = urllib.parse.urlsplit(value)
-  netloc = parsed.netloc or parsed.path
-  path = parsed.path if parsed.netloc else ""
-  if ":" not in netloc:
-    netloc = f"{netloc}:11434"
-  clean_path = path.rstrip("/")
-  if not clean_path.endswith("/v1"):
-    clean_path = f"{clean_path}/v1"
-  return urllib.parse.urlunsplit(
-      (parsed.scheme or "http", netloc, clean_path, "", "")
-  )
-
-
-def configure_model_endpoint_env(
-    model_name: str | None = None,
-    env: MutableMapping[str, str] | None = None,
-) -> MutableMapping[str, str]:
-  """Configures OpenAI-compatible Ollama env vars for Ollama Gemma tags.
-
-  Ollama tags contain a colon (e.g., ``gemma4:31b``), whereas Gemini API Gemma
-  model IDs (e.g., ``gemma-4-31b-it``) do not and use the default
-  ``google_genai`` endpoint.
-
-  Args:
-    model_name: Model identifier passed to ``model_factory.get_model``.
-    env: Optional environment mapping to mutate (defaults to ``os.environ``).
-
-  Returns:
-    The updated environment mapping.
-  """
-  target_env = os.environ if env is None else env
-  if not model_name:
-    return target_env
-  normalized = model_name.strip().lower()
-  if normalized.startswith("gemma") and ":" in normalized:
-    target_env.setdefault("MODEL_ENDPOINT_TYPE", "openai_api_compatible")
-    target_env.setdefault("OPENAI_API_ENDPOINT_KEY", "ollama")
-    if not target_env.get("OPENAI_API_ENDPOINT_URL"):
-      ollama_host = target_env.get("OLLAMA_HOST", "").strip()
-      if ollama_host:
-        target_env["OPENAI_API_ENDPOINT_URL"] = _normalize_ollama_v1_url(
-            ollama_host
-        )
-      elif GCE_OLLAMA_ACTIVE_HOST_FILE.exists():
-        active_ip = GCE_OLLAMA_ACTIVE_HOST_FILE.read_text(
-            encoding="utf-8"
-        ).strip()
-        target_env["OPENAI_API_ENDPOINT_URL"] = (
-            _normalize_ollama_v1_url(active_ip)
-            if active_ip
-            else DEFAULT_LOCAL_OLLAMA_URL
-        )
-      else:
-        target_env["OPENAI_API_ENDPOINT_URL"] = DEFAULT_LOCAL_OLLAMA_URL
-  return target_env
-
-
 async def run_jury_scoring(
     participants_df: pd.DataFrame,
     propositions_df: pd.DataFrame,
@@ -905,9 +760,7 @@ async def run_jury_scoring(
         output_approval_matrix_csv=str(mat_csv),
     )
     if mat_csv.exists():
-      approval_matrix = pd.read_csv(
-          mat_csv, index_col=0, keep_default_na=False, na_values=[""]
-      )
+      approval_matrix = benchmark_utils.read_approval_matrix_csv(mat_csv)
     else:
       approval_matrix = pd.DataFrame()
 
@@ -1044,7 +897,6 @@ def main(argv: Sequence[str] | None = None) -> int:
   pav_ranks: dict[str, int] | None = None
 
   if args.run_jury:
-    configure_model_endpoint_env(model_name=args.model_name)
     jury_model = model_factory.get_model(
         model_name=args.model_name,
         gemini_api_key=args.gemini_api_key,
@@ -1067,11 +919,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     )
   elif args.approval_matrix_csv:
-    approval_matrix = pd.read_csv(
-        args.approval_matrix_csv,
-        index_col=0,
-        keep_default_na=False,
-        na_values=[""],
+    approval_matrix = benchmark_utils.read_approval_matrix_csv(
+        args.approval_matrix_csv
     )
   else:
     raise ValueError(

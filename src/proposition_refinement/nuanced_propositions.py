@@ -1,6 +1,9 @@
 """Library for combining propositions from different topics to find common ground."""
 
 import re
+from typing import Any
+
+import pandas as pd
 
 from src.models import base_model
 
@@ -68,13 +71,94 @@ def parse_nuanced_propositions(resp: dict, job: dict) -> list[str]:
   response_text = resp["text"]
   if not response_text:
     return []
-  # Split by newline and filter out empty strings
-  propositions = [
-      line.strip() for line in response_text.splitlines() if line.strip()
+  return [
+      cleaned
+      for line in response_text.splitlines()
+      if (cleaned := _strip_proposition_numbering(line))
   ]
-  # Remove the numbering from the beginning of the propositions
-  propositions = [re.sub(r"^\s*\d+\.\s*", "", prop) for prop in propositions]
-  return propositions
+
+
+def _strip_proposition_numbering(text: str) -> str:
+  """Removes leading numbered-list prefixes (e.g. ``'1. '``) and whitespace."""
+  return re.sub(r"^\s*\d+\.\s*", "", text).strip()
+
+
+def extract_nuanced_propositions(
+    results_df: Any,
+    stats_df: Any = None,
+) -> list[str]:
+  """Extracts synthesized propositions from ``combine_propositions`` outputs.
+
+  Parses both list and newline-delimited numbered-string results, strips
+  leading ``"1. "`` numbering, and raises a clear error if the underlying LLM
+  call returned an error payload or recorded a complete failure instead of
+  silently falling back to an empty list.
+
+  Args:
+    results_df: First element returned by ``combine_propositions`` (a pandas
+      DataFrame containing a ``result`` column), or ``None``.
+    stats_df: Optional second element returned by ``combine_propositions``
+      (a pandas DataFrame containing an ``is_complete_failure`` column).
+
+  Returns:
+    Ordered list of non-empty proposition strings.
+
+  Raises:
+    RuntimeError: If ``stats_df`` or ``results_df`` indicates
+      ``is_complete_failure`` or if ``results_df`` contains an error dict.
+    ValueError: If the ``result`` cell has an unsupported type.
+  """
+  for label, frame in (("stats_df", stats_df), ("results_df", results_df)):
+    if (
+        isinstance(frame, pd.DataFrame)
+        and not frame.empty
+        and "is_complete_failure" in frame.columns
+        and bool(frame["is_complete_failure"].fillna(False).any())
+    ):
+      raise RuntimeError(
+          f"combine_propositions failed ({label} recorded"
+          " is_complete_failure=True)."
+      )
+
+  if (
+      not isinstance(results_df, pd.DataFrame)
+      or results_df.empty
+      or "result" not in results_df.columns
+  ):
+    return []
+
+  raw = results_df.iloc[0]["result"]
+  if isinstance(raw, dict):
+    if "error" in raw or raw.get("is_complete_failure"):
+      raise RuntimeError(
+          f"combine_propositions returned an error: {raw.get('error', raw)}"
+      )
+    raise ValueError(
+        f"Unexpected dict result from combine_propositions: {raw!r}"
+    )
+
+  if raw is None:
+    return []
+  if isinstance(raw, float) and pd.isna(raw):
+    return []
+
+  if isinstance(raw, list):
+    return [
+        cleaned
+        for item in raw
+        if (cleaned := _strip_proposition_numbering(str(item)))
+    ]
+
+  if isinstance(raw, str):
+    return [
+        cleaned
+        for line in raw.splitlines()
+        if (cleaned := _strip_proposition_numbering(line))
+    ]
+
+  raise ValueError(
+      f"Unexpected result type from combine_propositions: {type(raw).__name__}"
+  )
 
 
 async def combine_propositions(

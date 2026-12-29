@@ -242,18 +242,7 @@ class TestSimulatedJuryEvaluation:
 
 
 class TestRunnerAndCLI:
-  """Tests for endpoint auto-configuration, runner, and CLI execution."""
-
-  def test_configure_model_endpoint_env_distinguishes_ollama_and_genai(self):
-    """Verifies Ollama tags with ':' set openai_api_compatible; API IDs don't."""
-    ollama_env: dict[str, str] = {}
-    sj_bench.configure_model_endpoint_env("gemma4:31b", env=ollama_env)
-    assert ollama_env["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
-    assert ollama_env["OPENAI_API_ENDPOINT_KEY"] == "ollama"
-
-    genai_env: dict[str, str] = {}
-    sj_bench.configure_model_endpoint_env("gemma-4-31b-it", env=genai_env)
-    assert "MODEL_ENDPOINT_TYPE" not in genai_env
+  """Tests for runner and CLI execution."""
 
   def test_cli_validate_only_succeeds(self, capsys):
     """Verifies --validate_only validates default benchmark assets."""

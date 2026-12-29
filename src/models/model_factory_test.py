@@ -15,6 +15,8 @@
 """Tests for model_factory."""
 
 import os
+import pathlib
+import tempfile
 import unittest
 from unittest.mock import patch
 from src.models import model_factory
@@ -68,6 +70,157 @@ class ModelFactoryTest(unittest.TestCase):
     with self.assertRaises(ValueError) as context:
       get_model(model_name="test_model")
     self.assertIn("Unknown MODEL_ENDPOINT_TYPE", str(context.exception))
+
+  @patch("src.models.model_factory.OpenAICompatibleModel")
+  @patch("src.models.model_factory.GenaiModel")
+  def test_get_model_explicit_overrides_avoid_env_mutation(
+      self, mock_genai, mock_openai
+  ):
+    """Tests explicit endpoint overrides take precedence without mutating env."""
+    with patch.dict(
+        os.environ,
+        {
+            "MODEL_ENDPOINT_TYPE": "openai_api_compatible",
+            "OPENAI_API_ENDPOINT_URL": "http://env-host:11434/v1",
+            "OPENAI_API_ENDPOINT_KEY": "env-key",
+        },
+        clear=True,
+    ):
+      get_model(
+          model_name="gemini-3.5-flash",
+          endpoint_type="google_genai",
+      )
+      mock_genai.assert_called_once_with(model_name="gemini-3.5-flash")
+
+      get_model(
+          model_name="gemma-4",
+          endpoint_type="openai_api_compatible",
+          endpoint_url="http://explicit:9999/v1",
+          api_key="explicit-key",
+      )
+      mock_openai.assert_called_once_with(
+          model_name="gemma-4",
+          endpoint_url="http://explicit:9999/v1",
+          api_key="explicit-key",
+      )
+      self.assertEqual(
+          os.environ["OPENAI_API_ENDPOINT_URL"], "http://env-host:11434/v1"
+      )
+
+  @patch("src.models.model_factory.OpenAICompatibleModel")
+  @patch("src.models.model_factory.GenaiModel")
+  def test_get_model_auto_resolves_ollama_tag_without_leaking_env(
+      self, mock_genai, mock_openai
+  ):
+    """Tests Ollama Gemma tag auto-routing does not affect subsequent Gemini calls."""
+    with patch.dict(os.environ, {"OLLAMA_HOST": "10.128.0.5"}, clear=True):
+      get_model(model_name="gemma4:31b")
+      mock_openai.assert_called_once_with(
+          model_name="gemma4:31b",
+          endpoint_url="http://10.128.0.5:11434/v1",
+          api_key="ollama",
+      )
+      get_model(model_name="gemini-3.5-flash")
+      mock_genai.assert_called_once_with(model_name="gemini-3.5-flash")
+      self.assertNotIn("MODEL_ENDPOINT_TYPE", os.environ)
+      self.assertNotIn("OPENAI_API_ENDPOINT_URL", os.environ)
+
+  def test_normalize_ollama_v1_url(self):
+    """Tests Ollama URL normalization across bare hosts, ports, and paths."""
+    self.assertEqual(
+        model_factory.normalize_ollama_v1_url(""),
+        "http://127.0.0.1:11434/v1",
+    )
+    self.assertEqual(
+        model_factory.normalize_ollama_v1_url("10.128.0.5"),
+        "http://10.128.0.5:11434/v1",
+    )
+    self.assertEqual(
+        model_factory.normalize_ollama_v1_url("10.128.0.5:11435"),
+        "http://10.128.0.5:11435/v1",
+    )
+    self.assertEqual(
+        model_factory.normalize_ollama_v1_url("https://ollama.example.com/v1"),
+        "https://ollama.example.com/v1",
+    )
+
+  def test_resolve_ollama_endpoint_url_opt_in_active_host_file(self):
+    """Tests active-host file lookup is opt-in and tolerates bad paths."""
+    with patch.object(
+        pathlib.Path, "is_file", side_effect=AssertionError("unexpected read")
+    ):
+      self.assertEqual(
+          model_factory.resolve_ollama_endpoint_url(env={}),
+          "http://127.0.0.1:11434/v1",
+      )
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+      host_file = pathlib.Path(tmp_dir) / "active_host"
+      host_file.write_text("127.0.0.1:11435\n", encoding="utf-8")
+      self.assertEqual(
+          model_factory.resolve_ollama_endpoint_url(
+              env={}, active_host_file=host_file
+          ),
+          "http://127.0.0.1:11435/v1",
+      )
+      self.assertEqual(
+          model_factory.resolve_ollama_endpoint_url(
+              env={"OLLAMA_HOST": "10.0.0.2"}, active_host_file=host_file
+          ),
+          "http://10.0.0.2:11434/v1",
+      )
+      # Directory, missing file, and read OSError all fall back to localhost.
+      self.assertEqual(
+          model_factory.resolve_ollama_endpoint_url(
+              env={}, active_host_file=tmp_dir
+          ),
+          "http://127.0.0.1:11434/v1",
+      )
+      self.assertEqual(
+          model_factory.resolve_ollama_endpoint_url(
+              env={}, active_host_file=pathlib.Path(tmp_dir) / "missing"
+          ),
+          "http://127.0.0.1:11434/v1",
+      )
+      with patch.object(
+          pathlib.Path, "read_text", side_effect=OSError("permission denied")
+      ):
+        self.assertEqual(
+            model_factory.resolve_ollama_endpoint_url(
+                env={}, active_host_file=host_file
+            ),
+            "http://127.0.0.1:11434/v1",
+        )
+
+  def test_is_ollama_model_tag(self):
+    """Tests Ollama Gemma tag detection vs Gemini API Gemma IDs."""
+    self.assertTrue(model_factory.is_ollama_model_tag("gemma4:31b"))
+    self.assertFalse(model_factory.is_ollama_model_tag("gemma-4-31b-it"))
+    self.assertFalse(model_factory.is_ollama_model_tag("gemini-3.5-flash"))
+
+  @patch("src.models.model_factory.GenaiModel")
+  def test_get_model_rejects_openai_endpoint_args_for_genai(self, mock_genai):
+    """Tests explicit endpoint_url/api_key fail fast on google_genai models."""
+    with patch.dict(
+        os.environ,
+        {
+            "OPENAI_API_ENDPOINT_URL": "http://unused:11434/v1",
+            "OPENAI_API_ENDPOINT_KEY": "unused-key",
+        },
+        clear=True,
+    ):
+      with self.assertRaisesRegex(ValueError, "gemini_api_key"):
+        get_model(model_name="gemini-3.5-flash", api_key="wrong-param")
+      with self.assertRaisesRegex(ValueError, "openai_api_compatible"):
+        get_model(
+            model_name="gemini-3.5-flash",
+            endpoint_url="http://explicit:9999/v1",
+        )
+      # Unrelated OpenAI env vars do not trigger the explicit-arg error.
+      get_model(model_name="gemini-3.5-flash", gemini_api_key="real-key")
+      mock_genai.assert_called_once_with(
+          model_name="gemini-3.5-flash", gemini_api_key="real-key"
+      )
 
   @patch.dict(os.environ, {}, clear=True)
   def test_get_decision_model_is_none_when_unset(self):
