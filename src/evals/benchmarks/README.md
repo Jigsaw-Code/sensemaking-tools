@@ -2,8 +2,10 @@
 
 This directory contains labeled benchmark datasets and prompt context files for
 evaluating Sensemaker's categorization pipeline (`src/categorization_runner.py`
-via `src/evals/categorization_benchmark.py`) and simulated jury
-(`src/simulated_jury/main.py` via `src/evals/simulated_jury_benchmark.py`).
+via `src/evals/categorization_benchmark.py`), simulated jury
+(`src/simulated_jury/main.py` via `src/evals/simulated_jury_benchmark.py`), and
+nuanced proposition synthesis (`src/proposition_refinement/nuanced_propositions.py`
+via `src/evals/nuanced_proposition_benchmark.py`).
 
 ## Wedding Music Categorization Benchmark (`wedding_music_100.csv`)
 
@@ -338,4 +340,143 @@ python -m src.evals.simulated_jury_benchmark \
 # Re-evaluate an existing approval_matrix.csv offline
 python -m src.evals.simulated_jury_benchmark \
   --approval_matrix_csv /tmp/cursive_jury_bench/approval_matrix.csv
+```
+
+---
+
+## Elementary School Cursive Curriculum Nuanced Proposition Synthesis Benchmark (`cursive_curriculum_initial_propositions.csv`)
+
+This benchmark evaluates Sensemaker's **nuanced proposition synthesis** step
+(`src/proposition_refinement/nuanced_propositions.combine_propositions`) in
+isolation via `src/evals/nuanced_proposition_benchmark.py`.
+
+### What This Benchmark Checks
+
+In the proposition refinement pipeline, `combine_propositions` takes a set of
+topic-level propositions representing competing viewpoints across topics and
+synthesizes new, concise propositions designed to bridge perspectives and earn
+broader agreement than any individual single-topic statement.
+
+Testing `combine_propositions` directly — separate from initial proposition
+generation (`proposition_generator`) and the multi-stage orchestration in
+`src/proposition_refinement/main.py` — lets you measure synthesis quality
+cleanly when comparing models or prompt changes:
+
+1. **Generation novelty:** Does the model actually synthesize distinct new
+   propositions rather than repeating the input propositions or emitting
+   duplicates?
+2. **Agreement lift:** When the fixed single-topic inputs and synthesized
+   nuanced propositions are scored together in one shuffled `simulated_jury`
+   pass (using a configurable reference jury model), do the nuanced propositions
+   outperform the single-topic inputs in mean approval, top-1 approval, and
+   head-to-head Schulze / PAV rankings?
+3. **Participant-level vote flips:** Which exact participants flipped from
+   rejecting the best single-topic proposition to approving the best nuanced
+   proposition (and did any existing supporters flip away)?
+
+### Dataset Files
+
+This benchmark reuses `cursive_curriculum_18.csv` and
+`cursive_curriculum_context.md` from the simulated jury benchmark above and adds
+one fixed input file:
+
+- `cursive_curriculum_initial_propositions.csv`: 6 clean single-topic initial
+  propositions (`init_1`–`init_6`), two per topic across the three cursive
+  curriculum themes, deliberately framed around single perspectives without
+  pre-combining tradeoffs across topics:
+
+| Statement ID | Topic | Initial Proposition Summary |
+| :--- | :--- | :--- |
+| `init_1` | Cursive Writing vs. Core and Digital Skills | Keep mandatory cursive instruction across elementary grades for motor skills, fluency, and reading historical/family documents. |
+| `init_2` | Cursive Writing vs. Core and Digital Skills | Replace mandatory multi-year cursive drills with keyboarding, reading comprehension, and math. |
+| `init_3` | Cumulative Cutbacks and Institutional Trust | Stop making further curriculum cuts after already losing music and woodworking. |
+| `init_4` | Cumulative Cutbacks and Institutional Trust | Respect real staffing shortages and liability insurance limits rather than making unfunded promises. |
+| `init_5` | Low-Liability Enrichment and Curriculum Governance | Reinvest freed instructional time into affordable, low-liability hands-on enrichment (art, rhythm, maker projects). |
+| `init_6` | Low-Liability Enrichment and Curriculum Governance | Require a transparent public curriculum review with parent and teacher input before removing any subject. |
+
+### Metrics Glossary
+
+- **Generation Novelty:** Fraction of generated propositions that are neither
+  exact (case/whitespace-normalized) copies of an input proposition nor
+  duplicates within the generated set.
+- **Mean Overall Approval Lift:** Difference between the mean approval rate of
+  synthesized nuanced propositions and the mean approval rate of the 6 initial
+  single-topic propositions, reported in percentage points (`pp`).
+- **Top-1 Overall Approval Lift:** Difference between the highest-approval
+  nuanced proposition and the highest-approval initial proposition (`pp`).
+  *(Baseline ceiling note: in `cursive_curriculum_initial_propositions.csv`,
+  `init_5` is broadly agreeable on its own and typically reaches 17/18 (94.4%)
+  approval across runs, leaving only +5.6 pp (1 vote) of Top-1 headroom and
+  narrowing the Vote-Flip Audit mostly to whether a nuanced candidate flips
+  `p09`. We keep `init_5` unchanged for comparability with existing runs and
+  recommend weighting **Mean Overall Approval Lift** and **PAV Top-3 Slate
+  Nuanced** more heavily than Top-1 Lift when comparing generators.)*
+- **Head-to-Head Schulze Winner is Nuanced:** Because initial and nuanced
+  propositions are scored together in one unified shuffled `simulated_jury`
+  pass, checks whether a synthesized nuanced proposition takes rank `#1` under
+  Schulze ranking (`PASS` if nuanced wins, `FAIL` if initial wins, `TIE` on an
+  exact tie).
+- **PAV Top-3 Slate Nuanced:** Reports how many of the top-3 Proportional
+  Approval Voting (PAV) slate slots are occupied by synthesized nuanced
+  propositions (e.g. `2/3 (66.7%)`). Because `schulze_pav` locks the Schulze
+  winner into PAV slot `#1`, measuring the top-3 PAV slate avoids double-counting
+  rank `#1` and captures whether nuanced candidates dominate the broader
+  consensus slate.
+- **Vote-Flip Audit:** Compares the top initial proposition against the top
+  nuanced proposition participant-by-participant, printing every participant who
+  flipped to approve (`✗ -> ✓`) or flipped away (`✓ -> ✗`) alongside their
+  original comment.
+
+### Outputs & How to Interpret the Results
+
+When `--output_dir` is provided, the benchmark writes five files:
+
+- `nuanced_proposition_benchmark_report.md`: Single-page human-readable report
+  with synthesis summary, ranked candidate table, 18-row `✓` / `·` approval
+  matrix, and **Vote-Flip Audit**.
+- `nuanced_proposition_benchmark_report.json`: Machine-readable report with all
+  metrics and vote-flip records.
+- `candidate_scores.csv`: Per-proposition approval rates and Schulze/PAV ranks
+  for all initial and novel nuanced candidates.
+- `approval_matrix.csv`: Raw 18-participant × candidate boolean vote table.
+- `generated_nuanced_propositions.csv`: Raw propositions returned by
+  `combine_propositions`, reusable with `--score_only` for shared-judge
+  comparisons across multiple generator models.
+
+**Comparing generator models fairly:** Because different models vary in how
+strictly they judge propositions, validate your reference jury model with
+`simulated_jury_benchmark.py` first, then hold `--jury_model_name` fixed across
+generator runs — or re-score each model's saved
+`generated_nuanced_propositions.csv` with `--score_only --jury_model_name ...`
+to eliminate self-judging bias. By default, `--approval_batch_size` is set to
+`1` (matching production independent approval scoring) so each proposition is
+scored independently without contrastive baseline drift across generator runs
+or batch splits when `--num_combinations` is large. Pass
+`--approval_batch_size N` (`N >= 1`) if you explicitly want batched approval
+scoring for faster/cheaper exploratory runs.
+
+### Example Invocations
+
+```bash
+# Validate initial propositions, participant panel, and context offline
+python -m src.evals.nuanced_proposition_benchmark --validate_only
+
+# Generate nuanced propositions and score them with a fixed reference jury model
+GEMINI_API_KEY="your-api-key" python -m src.evals.nuanced_proposition_benchmark \
+  --run_benchmark \
+  --generation_model_name gemini-3.5-flash \
+  --jury_model_name gemini-3.5-flash-lite \
+  --output_dir /tmp/cursive_nuanced_bench
+
+# Re-score a previously generated set of nuanced propositions with another jury model
+GEMINI_API_KEY="your-api-key" python -m src.evals.nuanced_proposition_benchmark \
+  --score_only \
+  --nuanced_csv /tmp/cursive_nuanced_bench/generated_nuanced_propositions.csv \
+  --jury_model_name gemini-3.5-flash \
+  --output_dir /tmp/cursive_nuanced_bench_rescore
+
+# Re-evaluate saved nuanced propositions and approval_matrix.csv offline
+python -m src.evals.nuanced_proposition_benchmark \
+  --approval_matrix_csv /tmp/cursive_nuanced_bench/approval_matrix.csv \
+  --nuanced_csv /tmp/cursive_nuanced_bench/generated_nuanced_propositions.csv
 ```
