@@ -145,6 +145,7 @@ class RunAnalysisTest(unittest.IsolatedAsyncioTestCase):
 
     _, kwargs = mock_run.call_args
     self.assertIs(kwargs["model"], self.fake_model)
+    self.assertEqual(kwargs["batch_size"], 5)
     self.assertIsNone(kwargs["approval_scale"])
     self.assertIsNone(kwargs["max_concurrent_calls"])
 

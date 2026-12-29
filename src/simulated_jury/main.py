@@ -36,7 +36,7 @@ from src.social_choice import schulze
 DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite"
 
 _VOTING_MODES: tuple[str, ...] = ("approval", "ranking", "schulze_pav")
-_DEFAULT_APPROVAL_BATCH_SIZE = 15
+_DEFAULT_APPROVAL_BATCH_SIZE = 5
 
 # Rate-valued bridging columns formatted as percentages when --percent is set.
 # gic_product remains numeric because products across many segments can be

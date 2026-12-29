@@ -1243,7 +1243,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
   parser.add_argument(
       "--approval_batch_size",
       type=int,
-      default=15,
+      default=5,
       help=(
           "Number of propositions to evaluate in a single approval vote batch."
       ),

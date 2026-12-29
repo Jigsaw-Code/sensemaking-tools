@@ -940,6 +940,7 @@ class PropositionRefinementMainTest(unittest.TestCase):
     )
     self.assertEqual(parsed.num_nuanced_combinations, 30)
     self.assertEqual(parsed.num_nuanced_propositions, 10)
+    self.assertEqual(parsed.approval_batch_size, 5)
     self.assertEqual(parsed.simulated_jury_model_name, "gemini-3.5-flash-lite")
     self.assertIsNone(parsed.max_concurrent_calls)
 
