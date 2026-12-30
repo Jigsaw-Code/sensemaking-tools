@@ -13,6 +13,8 @@ Example Usage:
 
 import argparse
 import asyncio
+import collections
+from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -47,6 +49,139 @@ _BRIDGING_PERCENT_COLUMNS: tuple[str, ...] = ("minmax_approval", "gic_geomean")
 def _format_percent(value: Any) -> Any:
   """Formats a numeric rate as a percentage string, preserving missing values."""
   return f"{value * 100:.1f}%" if pd.notna(value) else value
+
+
+def _is_blank_or_nan(value: Any) -> bool:
+  """Returns True when a value is missing, NaN, or blank whitespace."""
+  if pd.isna(value):
+    return True
+  return isinstance(value, str) and not value.strip()
+
+
+def _align_cached_approval_matrix(
+    cached_matrix: pd.DataFrame,
+    participant_ids: pd.Series,
+    statements: Sequence[str],
+) -> pd.DataFrame:
+  """Filters a cached approval matrix to active participants and statements.
+
+  Deduplicates any repeated columns (keeping first) or participant IDs (keeping
+  last), matches participant IDs by exact dtype or stripped string label back to
+  the canonical IDs in `participant_ids`, and converts blank strings to None so
+  downstream `combine_first` treats them as missing.
+  """
+  if cached_matrix.empty or participant_ids.empty or not statements:
+    return pd.DataFrame()
+
+  matrix = cached_matrix
+  if matrix.columns.has_duplicates:
+    is_duplicated = matrix.columns.duplicated(keep="first")
+    duplicate_cols = matrix.columns[is_duplicated].unique().tolist()
+    logging.warning(
+        "Duplicate statement columns in cached approval matrix (%s); keeping"
+        " first occurrence of each.",
+        duplicate_cols,
+    )
+    matrix = matrix.loc[:, ~is_duplicated]
+
+  relevant_cols = [stmt for stmt in statements if stmt in matrix.columns]
+  if not relevant_cols:
+    return pd.DataFrame()
+  matrix = matrix[relevant_cols]
+
+  if matrix.index.has_duplicates:
+    logging.warning(
+        "Duplicate participant IDs in cached approval matrix; keeping last"
+        " row for each participant."
+    )
+    matrix = matrix.loc[~matrix.index.duplicated(keep="last")]
+
+  if (
+      matrix.index.dtype == participant_ids.dtype
+      and not pd.api.types.is_object_dtype(matrix.index)
+      and not pd.api.types.is_string_dtype(matrix.index)
+  ):
+    active_ids = set(participant_ids)
+    filtered = matrix.loc[matrix.index.isin(active_ids)].copy()
+  else:
+    canonical_id_by_str = dict(
+        zip(participant_ids.astype(str).str.strip(), participant_ids)
+    )
+    str_index = matrix.index.astype(str).str.strip()
+    mask = str_index.isin(canonical_id_by_str)
+    filtered = matrix.loc[mask].copy()
+    filtered.index = pd.Index(
+        [canonical_id_by_str[label] for label in str_index[mask]],
+        name=matrix.index.name,
+    )
+    if filtered.index.has_duplicates:
+      filtered = filtered.loc[~filtered.index.duplicated(keep="last")]
+
+  if filtered.empty:
+    return pd.DataFrame()
+
+  if not filtered.index.name:
+    filtered.index.name = "participant_id"
+  return filtered.astype(object).map(
+      lambda val: None if _is_blank_or_nan(val) else val
+  )
+
+
+def _group_missing_statements(
+    participants_df: pd.DataFrame,
+    statements: Sequence[str],
+    aligned_cache: pd.DataFrame,
+) -> dict[tuple[str, ...], list[int]]:
+  """Groups active participant row positions by their tuple of missing cells."""
+  groups: dict[tuple[str, ...], list[int]] = collections.defaultdict(list)
+  all_statements = tuple(statements)
+  cached_index = set()
+  cached_cols = set()
+  if not aligned_cache.empty:
+    cached_index = set(aligned_cache.index)
+    cached_cols = set(aligned_cache.columns)
+  for pos, pid in enumerate(participants_df["participant_id"]):
+    if pid not in cached_index:
+      missing = all_statements
+    else:
+      row_vals = aligned_cache.loc[pid]
+      missing = tuple(
+          stmt
+          for stmt in all_statements
+          if stmt not in cached_cols or _is_blank_or_nan(row_vals[stmt])
+      )
+    if missing:
+      groups[missing].append(pos)
+  return dict(groups)
+
+
+def _merge_approval_matrices(
+    cached_matrix: pd.DataFrame,
+    new_matrix: pd.DataFrame,
+    statements: Sequence[str],
+) -> pd.DataFrame:
+  """Merges newly simulated cells over cached cells in statement order."""
+  if cached_matrix.empty:
+    if new_matrix.empty:
+      return pd.DataFrame()
+    ordered = [stmt for stmt in statements if stmt in new_matrix.columns]
+    result = new_matrix[ordered].copy() if ordered else pd.DataFrame()
+  elif new_matrix.empty:
+    ordered = [stmt for stmt in statements if stmt in cached_matrix.columns]
+    result = cached_matrix[ordered].copy() if ordered else pd.DataFrame()
+  else:
+    cached_obj = cached_matrix.astype(object)
+    new_obj = new_matrix.astype(object)
+    if cached_obj.index.dtype != new_obj.index.dtype:
+      cached_obj.index = cached_obj.index.astype(str)
+      new_obj.index = new_obj.index.astype(str)
+    combined = new_obj.combine_first(cached_obj)
+    ordered = [stmt for stmt in statements if stmt in combined.columns]
+    result = combined[ordered] if ordered else pd.DataFrame()
+
+  if not result.empty and not result.index.name:
+    result.index.name = "participant_id"
+  return result
 
 
 # Non-segment columns emitted by bridging.rank_by_bridging.
@@ -246,6 +381,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
       help="Path to the output CSV file for the results.",
   )
   parser.add_argument(
+      "--cached_approval_matrix",
+      default=None,
+      type=str,
+      help=(
+          "Optional path to a cached participant-by-statement approval matrix"
+          " CSV. Existing non-empty cells are reused and only missing or NaN"
+          " (participant, statement) cells are simulated; combine with"
+          " --output_approval_matrix_csv to save the backfilled matrix."
+      ),
+  )
+  parser.add_argument(
       "--output_approval_matrix_csv",
       default=None,
       type=str,
@@ -425,14 +571,31 @@ async def _run_analysis_with_matrix(
     participants_df: pd.DataFrame,
     statements_df: pd.DataFrame,
     *,
-    model: base_model.BaseModel,
+    model: base_model.BaseModel | None = None,
+    get_model: Callable[[], base_model.BaseModel] | None = None,
     config: SimulatedJuryConfig,
+    cached_approval_matrix: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
   """Runs simulated jury analysis and returns `(results_df, approval_matrix)`.
 
   `approval_matrix` is empty when approval voting does not run (e.g., in
-  ``"ranking"`` mode).
+  ``"ranking"`` mode). When `cached_approval_matrix` is supplied, existing
+  non-empty cells are reused and only missing or NaN `(participant, statement)`
+  cells are simulated; `get_model` is only called if simulation is needed.
   """
+  resolved_model = model
+
+  def _require_model() -> base_model.BaseModel:
+    nonlocal resolved_model
+    if resolved_model is None:
+      if get_model is None:
+        raise ValueError(
+            "A model instance or get_model factory is required when simulating"
+            " uncached votes or rankings."
+        )
+      resolved_model = get_model()
+    return resolved_model
+
   working_statements_df = statements_df.copy()
 
   if (
@@ -491,27 +654,86 @@ async def _run_analysis_with_matrix(
   segment_rate_cols: tuple[str, ...] = ()
 
   if config.voting_mode in ("approval", "schulze_pav"):
-    logging.info(
-        "--- Running APPROVAL simulation on %d statements ---",
-        len(statements),
-    )
-    approval_results_df, _ = await simulated_jury.run_simulated_jury(
-        participants_df=sampled_participants_df,
-        statements=statements,
-        voting_mode=simulated_jury.VotingMode.APPROVAL,
-        model=model,
-        batch_size=config.approval_batch_size,
-        approval_scale=config.approval_scale,
-        max_concurrent_calls=config.max_concurrent_calls,
-        additional_context=config.additional_context,
-    )
+    if cached_approval_matrix is None:
+      logging.info(
+          "--- Running APPROVAL simulation on %d statements ---",
+          len(statements),
+      )
+      approval_results_df, _ = await simulated_jury.run_simulated_jury(
+          participants_df=sampled_participants_df,
+          statements=statements,
+          voting_mode=simulated_jury.VotingMode.APPROVAL,
+          model=_require_model(),
+          batch_size=config.approval_batch_size,
+          approval_scale=config.approval_scale,
+          max_concurrent_calls=config.max_concurrent_calls,
+          additional_context=config.additional_context,
+      )
 
-    if approval_results_df.empty:
-      raise RuntimeError("No results from the simulated approval jury.")
+      if approval_results_df.empty:
+        raise RuntimeError("No results from the simulated approval jury.")
 
-    approval_matrix = simulated_jury.build_approval_matrix(
-        approval_results_df, approval_scale=config.approval_scale
-    )
+      approval_matrix = simulated_jury.build_approval_matrix(
+          approval_results_df, approval_scale=config.approval_scale
+      )
+    else:
+      unique_statements = list(dict.fromkeys(statements))
+      aligned_cache = _align_cached_approval_matrix(
+          cached_approval_matrix,
+          sampled_participants_df["participant_id"],
+          unique_statements,
+      )
+      if aligned_cache.empty:
+        logging.warning(
+            "Cached approval matrix has no overlapping participants or"
+            " statements with the active run; simulating all %d statement(s).",
+            len(unique_statements),
+        )
+      missing_groups = _group_missing_statements(
+          sampled_participants_df, unique_statements, aligned_cache
+      )
+      total_cells = len(sampled_participants_df) * len(unique_statements)
+      missing_cells = sum(
+          len(stmts) * len(positions)
+          for stmts, positions in missing_groups.items()
+      )
+      logging.info(
+          "Approval matrix cache hit %d/%d cell(s); simulating %d missing"
+          " cell(s) across %d cohort group(s).",
+          total_cells - missing_cells,
+          total_cells,
+          missing_cells,
+          len(missing_groups),
+      )
+      new_result_frames: list[pd.DataFrame] = []
+      for missing_stmts, positions in missing_groups.items():
+        group_results_df, _ = await simulated_jury.run_simulated_jury(
+            participants_df=sampled_participants_df.iloc[positions],
+            statements=list(missing_stmts),
+            voting_mode=simulated_jury.VotingMode.APPROVAL,
+            model=_require_model(),
+            batch_size=config.approval_batch_size,
+            approval_scale=config.approval_scale,
+            max_concurrent_calls=config.max_concurrent_calls,
+            additional_context=config.additional_context,
+        )
+        if not group_results_df.empty:
+          new_result_frames.append(group_results_df)
+
+      if aligned_cache.empty and not new_result_frames:
+        raise RuntimeError("No results from the simulated approval jury.")
+
+      new_matrix = (
+          simulated_jury.build_approval_matrix(
+              pd.concat(new_result_frames, ignore_index=True),
+              approval_scale=config.approval_scale,
+          )
+          if new_result_frames
+          else pd.DataFrame()
+      )
+      approval_matrix = _merge_approval_matrices(
+          aligned_cache, new_matrix, unique_statements
+      )
     binary_approval_matrix = simulated_jury.binarize_approval_matrix(
         approval_matrix
     )
@@ -559,7 +781,7 @@ async def _run_analysis_with_matrix(
           participants_df=sampled_participants_df,
           statements=group_statements,
           voting_mode=simulated_jury.VotingMode.RANK,
-          model=model,
+          model=_require_model(),
           topic_name=str(group_name),
           max_concurrent_calls=config.max_concurrent_calls,
           additional_context=config.additional_context,
@@ -632,8 +854,10 @@ async def run_analysis(
     participants_df: pd.DataFrame,
     statements_df: pd.DataFrame,
     *,
-    model: base_model.BaseModel,
+    model: base_model.BaseModel | None = None,
+    get_model: Callable[[], base_model.BaseModel] | None = None,
     config: SimulatedJuryConfig,
+    cached_approval_matrix: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
   """Executes simulated jury analysis on in-memory DataFrames.
 
@@ -644,7 +868,12 @@ async def run_analysis(
     participants_df: DataFrame of participant records.
     statements_df: DataFrame of candidate statements to evaluate.
     model: Explicit `BaseModel` instance used for all jury LLM calls.
+    get_model: Optional lazy factory returning a `BaseModel`, invoked only when
+      uncached votes or rankings must be simulated.
     config: Immutable algorithmic and formatting configuration.
+    cached_approval_matrix: Optional cached participant-by-statement approval
+      matrix; existing non-empty cells are reused and only missing/NaN cells are
+      simulated.
 
   Returns:
     Aggregated results DataFrame with approval, ranking, PAV, and/or bridging
@@ -652,14 +881,17 @@ async def run_analysis(
 
   Raises:
     ValueError: If required columns, jury size, or bridging segments are
-      invalid.
+      invalid, or if neither `model` nor `get_model` is provided when simulation
+      is required.
     RuntimeError: If approval voting produces no results when required.
   """
   results_df, _ = await _run_analysis_with_matrix(
       participants_df,
       statements_df,
       model=model,
+      get_model=get_model,
       config=config,
+      cached_approval_matrix=cached_approval_matrix,
   )
   return results_df
 
@@ -669,8 +901,10 @@ async def run_from_csv(
     statements_csv: str,
     output_csv: str,
     *,
-    model: base_model.BaseModel,
+    model: base_model.BaseModel | None = None,
+    get_model: Callable[[], base_model.BaseModel] | None = None,
     config: SimulatedJuryConfig,
+    cached_approval_matrix_csv: str | None = None,
     output_approval_matrix_csv: str | None = None,
 ) -> pd.DataFrame:
   """Loads CSV inputs preserving literal strings, runs analysis, writes CSVs.
@@ -680,7 +914,11 @@ async def run_from_csv(
     statements_csv: Path to the input statements CSV file.
     output_csv: Path to write the aggregated results CSV file.
     model: Explicit `BaseModel` instance used for all jury LLM calls.
+    get_model: Optional lazy factory returning a `BaseModel`, invoked only when
+      uncached votes or rankings must be simulated.
     config: Immutable algorithmic and formatting configuration.
+    cached_approval_matrix_csv: Optional path to a cached participant-by-
+      statement approval matrix CSV for cell-level backfill.
     output_approval_matrix_csv: Optional path to write the participant-by-
       statement approval matrix CSV (preserving raw vote labels) when approval
       voting runs.
@@ -694,11 +932,27 @@ async def run_from_csv(
   statements_df = pd.read_csv(
       statements_csv, keep_default_na=False, na_values=[""]
   )
+  cached_approval_matrix = None
+  if cached_approval_matrix_csv:
+    if config.voting_mode == "ranking":
+      logging.warning(
+          "Approval matrix caching requires approval voting; ignoring"
+          " --cached_approval_matrix in 'ranking' mode."
+      )
+    else:
+      cached_approval_matrix = pd.read_csv(
+          cached_approval_matrix_csv,
+          index_col=0,
+          keep_default_na=False,
+          na_values=[""],
+      )
   results_df, approval_matrix = await _run_analysis_with_matrix(
       participants_df,
       statements_df,
       model=model,
+      get_model=get_model,
       config=config,
+      cached_approval_matrix=cached_approval_matrix,
   )
   results_df.to_csv(output_csv, index=False)
   logging.info("Results saved to %s.", output_csv)
@@ -731,17 +985,17 @@ def main(argv: Sequence[str] | None = None) -> None:
   )
   args = build_arg_parser().parse_args(argv)
   config = config_from_args(args)
-  model = model_factory.get_model(
-      model_name=args.model_name,
-      gemini_api_key=args.gemini_api_key,
-  )
   asyncio.run(
       run_from_csv(
           args.participants_csv,
           args.statements_csv,
           args.output_csv,
-          model=model,
+          get_model=lambda: model_factory.get_model(
+              model_name=args.model_name,
+              gemini_api_key=args.gemini_api_key,
+          ),
           config=config,
+          cached_approval_matrix_csv=args.cached_approval_matrix,
           output_approval_matrix_csv=args.output_approval_matrix_csv,
       )
   )

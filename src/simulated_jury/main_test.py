@@ -34,6 +34,8 @@ class ArgParsingAndConfigTest(unittest.TestCase):
         "statements.csv",
         "--output_csv",
         "output.csv",
+        "--cached_approval_matrix",
+        "cached_matrix.csv",
         "--output_approval_matrix_csv",
         "approval_matrix.csv",
         "--batch_size",
@@ -54,6 +56,7 @@ class ArgParsingAndConfigTest(unittest.TestCase):
     config = main.config_from_args(args)
 
     self.assertEqual(args.model_name, main.DEFAULT_MODEL_NAME)
+    self.assertEqual(args.cached_approval_matrix, "cached_matrix.csv")
     self.assertEqual(args.output_approval_matrix_csv, "approval_matrix.csv")
     self.assertIsNone(config.approval_scale)
     self.assertEqual(config.approval_batch_size, 7)
@@ -896,6 +899,243 @@ class RunAnalysisTest(unittest.IsolatedAsyncioTestCase):
       )
       self.assertTrue(os.path.exists(output_csv))
       self.assertFalse(os.path.exists(matrix_csv))
+
+  @mock.patch.object(
+      simulated_jury,
+      "run_simulated_jury",
+      new_callable=mock.AsyncMock,
+  )
+  async def test_cached_approval_matrix_full_hit_skips_model_init(
+      self, mock_run
+  ):
+    cached = pd.DataFrame(
+        {
+            "A": ["Agree", "Strongly Agree"],
+            "B": ["Neither Agree nor Disagree", "Disagree"],
+            "Unused": ["Agree", "Agree"],
+        },
+        index=pd.Index(["p1", "p2"], name="participant_id"),
+    )
+    get_model = mock.Mock(side_effect=AssertionError("Model must not init"))
+
+    df = await main.run_analysis(
+        self.participants_df,
+        self.statements_df,
+        get_model=get_model,
+        config=main.SimulatedJuryConfig(),
+        cached_approval_matrix=cached,
+    )
+
+    mock_run.assert_not_called()
+    get_model.assert_not_called()
+    rates = df.set_index("statement")["agree_rate"]
+    self.assertAlmostEqual(rates.loc["A"], 1.0)
+    self.assertAlmostEqual(rates.loc["B"], 0.0)
+
+  @mock.patch.object(
+      simulated_jury,
+      "run_simulated_jury",
+      new_callable=mock.AsyncMock,
+  )
+  async def test_cached_approval_matrix_cell_level_backfill_and_csv_roundtrip(
+      self, mock_run
+  ):
+    # p1 has A cached, B missing (blank); p2 has A and B cached;
+    # p3 is a new participant missing both; C is a new statement for everyone.
+    participants_df = pd.DataFrame({"participant_id": ["1", "2", "3"]})
+    statements_df = pd.DataFrame({"statement": ["A", "B", "C"]})
+    with tempfile.TemporaryDirectory() as temp_dir:
+      p_csv = os.path.join(temp_dir, "participants.csv")
+      s_csv = os.path.join(temp_dir, "statements.csv")
+      out_csv = os.path.join(temp_dir, "results.csv")
+      cache_csv = os.path.join(temp_dir, "approval_matrix.csv")
+      participants_df.to_csv(p_csv, index=False)
+      statements_df.to_csv(s_csv, index=False)
+      # Use string IDs with whitespace and a blank cell plus a legacy extra row.
+      with open(cache_csv, "w") as f:
+        f.write(
+            "participant_id,A,B\n"
+            " 1 ,Agree,\n"
+            "2,Disagree,Neither Agree nor Disagree\n"
+            "999,Agree,Agree\n"
+        )
+
+      async def fake_run(*, participants_df, statements, **kwargs):
+        del kwargs
+        vote_map = {
+            ("1", "B"): "Strongly Agree",
+            ("1", "C"): "Disagree",
+            ("2", "C"): "Agree",
+            ("3", "A"): "Agree",
+            ("3", "B"): "Disagree",
+            ("3", "C"): "Neither Agree nor Disagree",
+        }
+        rows = [
+            {
+                "data_row": {"participant_id": pid},
+                "result": {
+                    stmt: vote_map[(str(pid), stmt)] for stmt in statements
+                },
+            }
+            for pid in participants_df["participant_id"]
+        ]
+        return pd.DataFrame(rows), {}
+
+      mock_run.side_effect = fake_run
+      get_model = mock.Mock(return_value=self.fake_model)
+
+      results_df = await main.run_from_csv(
+          p_csv,
+          s_csv,
+          out_csv,
+          get_model=get_model,
+          config=main.SimulatedJuryConfig(),
+          cached_approval_matrix_csv=cache_csv,
+          output_approval_matrix_csv=cache_csv,
+      )
+
+      # Model initialized once despite 3 distinct missing-statement groups.
+      get_model.assert_called_once()
+      called_groups = {
+          (
+              tuple(
+                  call.kwargs["participants_df"]["participant_id"].astype(str)
+              ),
+              tuple(call.kwargs["statements"]),
+          )
+          for call in mock_run.call_args_list
+      }
+      self.assertEqual(
+          called_groups,
+          {
+              (("1",), ("B", "C")),
+              (("2",), ("C",)),
+              (("3",), ("A", "B", "C")),
+          },
+      )
+      rates = results_df.set_index("statement")["agree_rate"]
+      self.assertAlmostEqual(rates.loc["A"], 2.0 / 3.0)
+      self.assertAlmostEqual(rates.loc["B"], 1.0 / 3.0)
+      self.assertAlmostEqual(rates.loc["C"], 1.0 / 3.0)
+
+      saved = pd.read_csv(
+          cache_csv, index_col=0, keep_default_na=False, na_values=[""]
+      )
+      self.assertEqual(list(saved.columns), ["A", "B", "C"])
+      self.assertCountEqual(saved.index.astype(str).tolist(), ["1", "2", "3"])
+      self.assertEqual(
+          saved.loc[saved.index.astype(str) == "1", "A"].iloc[0], "Agree"
+      )
+      self.assertEqual(
+          saved.loc[saved.index.astype(str) == "2", "B"].iloc[0],
+          "Neither Agree nor Disagree",
+      )
+      self.assertEqual(
+          saved.loc[saved.index.astype(str) == "1", "B"].iloc[0],
+          "Strongly Agree",
+      )
+
+  @mock.patch.object(
+      simulated_jury,
+      "run_simulated_jury",
+      new_callable=mock.AsyncMock,
+  )
+  async def test_cached_approval_matrix_batches_shared_missing_statements(
+      self, mock_run
+  ):
+    cached = pd.DataFrame(
+        {"A": ["Agree", "Disagree"]},
+        index=pd.Index(["p1", "p2"], name="participant_id"),
+    )
+    mock_run.return_value = (
+        pd.DataFrame([
+            {"data_row": {"participant_id": "p1"}, "result": {"B": "Agree"}},
+            {"data_row": {"participant_id": "p2"}, "result": {"B": "Agree"}},
+        ]),
+        {},
+    )
+    df = await main.run_analysis(
+        self.participants_df,
+        self.statements_df,
+        model=self.fake_model,
+        config=main.SimulatedJuryConfig(),
+        cached_approval_matrix=cached,
+    )
+    mock_run.assert_called_once()
+    self.assertEqual(mock_run.call_args.kwargs["statements"], ["B"])
+    self.assertEqual(df.set_index("statement").loc["B", "agree_rate"], 1.0)
+
+  @mock.patch.object(
+      simulated_jury,
+      "run_simulated_jury",
+      new_callable=mock.AsyncMock,
+  )
+  async def test_cached_approval_matrix_ignored_in_ranking_mode(self, mock_run):
+    with tempfile.TemporaryDirectory() as temp_dir:
+      p_csv = os.path.join(temp_dir, "participants.csv")
+      s_csv = os.path.join(temp_dir, "statements.csv")
+      out_csv = os.path.join(temp_dir, "results.csv")
+      self.participants_df.to_csv(p_csv, index=False)
+      self.statements_df.to_csv(s_csv, index=False)
+      mock_run.return_value = (
+          pd.DataFrame([
+              {
+                  "data_row": {"participant_id": "p1"},
+                  "result": {"ranking": ["A", "B"]},
+              },
+              {
+                  "data_row": {"participant_id": "p2"},
+                  "result": {"ranking": ["A", "B"]},
+              },
+          ]),
+          {},
+      )
+      with self.assertLogs(level="WARNING") as logs:
+        await main.run_from_csv(
+            p_csv,
+            s_csv,
+            out_csv,
+            model=self.fake_model,
+            config=main.SimulatedJuryConfig(voting_mode="ranking"),
+            cached_approval_matrix_csv=os.path.join(temp_dir, "missing.csv"),
+        )
+      self.assertTrue(any("caching" in msg.lower() for msg in logs.output))
+
+  @mock.patch.object(
+      simulated_jury,
+      "run_simulated_jury",
+      new_callable=mock.AsyncMock,
+  )
+  async def test_cached_approval_matrix_mixed_legacy_binary_and_failed_backfill(
+      self, mock_run
+  ):
+    cached = pd.DataFrame(
+        {"A": [1.0, float("nan")], "B": [0.0, 1.0]},
+        index=pd.Index(["p1", "p2"], name="participant_id"),
+    )
+    # Backfill for (p2, A) fails again; existing valid cells must be preserved.
+    mock_run.return_value = (
+        pd.DataFrame(
+            [{"data_row": {"participant_id": "p2"}, "result": {"error": "503"}}]
+        ),
+        {},
+    )
+    df = await main.run_analysis(
+        self.participants_df,
+        self.statements_df,
+        model=self.fake_model,
+        config=main.SimulatedJuryConfig(),
+        cached_approval_matrix=cached,
+    )
+    mock_run.assert_called_once()
+    self.assertEqual(mock_run.call_args.kwargs["statements"], ["A"])
+    self.assertEqual(
+        mock_run.call_args.kwargs["participants_df"]["participant_id"].tolist(),
+        ["p2"],
+    )
+    rates = df.set_index("statement")["agree_rate"]
+    self.assertAlmostEqual(rates.loc["A"], 1.0)
+    self.assertAlmostEqual(rates.loc["B"], 0.5)
 
 
 if __name__ == "__main__":
