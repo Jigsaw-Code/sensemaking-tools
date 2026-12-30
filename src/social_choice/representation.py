@@ -25,8 +25,14 @@ def run_greedy_selection(topic_df, all_voter_ids, approval_matrix, k=3):
   statements = [
       stmt for stmt in topic_df["opinion"].unique().tolist() if stmt != "Other"
   ]
-  # Subset the approval matrix for the statements in this topic
-  topic_approvals = approval_matrix[statements]
+  # Subset the approval matrix and convert to boolean, treating NaN as False.
+  topic_approvals = approval_matrix[statements].apply(
+      lambda col: pd.Series(
+          [False if pd.isna(value) else bool(value) for value in col],
+          index=col.index,
+          dtype=bool,
+      )
+  )
 
   selected_statements = []
   unrepresented_voters = set(all_voter_ids)

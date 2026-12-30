@@ -239,7 +239,7 @@ class SimulatedJuryTest(unittest.TestCase):
     self.assertEqual(preference['ranking'], ['Statement A', 'Statement B'])
     mock_warn.assert_called_once()
 
-  def test_parse_llm_approval_response_incomplete_retries_and_defaults(self):
+  def test_parse_llm_approval_response_incomplete_retries_and_omits(self):
     result = (
         '{"votes": [{"statement_letter": "A", "vote": "Agree"},'
         ' {"statement_letter": "A", "vote": "Agree"}], "reasoning": "dup"}'
@@ -260,7 +260,7 @@ class SimulatedJuryTest(unittest.TestCase):
       approvals = simulated_jury.parse_llm_approval_response(
           {'text': result}, job_last
       )
-    self.assertEqual(approvals, {'Statement A': True, 'Statement B': False})
+    self.assertEqual(approvals, {'Statement A': True})
     mock_warn.assert_called_once()
 
   def test_generate_approval_vote_prompt_with_additional_context(self):
@@ -434,6 +434,35 @@ class SimulatedJuryTest(unittest.TestCase):
     self.assertEqual(matrix.loc['p2', 'Prop2'], 0)
     self.assertEqual(matrix.loc['p3', 'Prop1'], 0)
     self.assertEqual(matrix.loc['p3', 'Prop2'], 1)
+
+  def test_build_approval_matrix_preserves_missing_as_nan(self):
+    df = pd.DataFrame([
+        {
+            'data_row': {'participant_id': 'p1'},
+            'result': {'Prop1': True, 'Prop2': False},
+        },
+        {
+            'data_row': {'participant_id': 'p2'},
+            'result': {'Prop2': True, 'error': 'Batch failed'},
+        },
+        {
+            'data_row': {'participant_id': 'p3'},
+            'result': {'Prop1': None, 'Prop2': True},
+        },
+        {
+            'data_row': {'participant_id': 'p4'},
+            'result': 'invalid-non-dict',
+        },
+    ])
+    matrix = simulated_jury.build_approval_matrix(df)
+
+    self.assertCountEqual(matrix.index.tolist(), ['p1', 'p2', 'p3'])
+    self.assertEqual(matrix.loc['p1', 'Prop1'], 1.0)
+    self.assertTrue(pd.isna(matrix.loc['p2', 'Prop1']))
+    self.assertTrue(pd.isna(matrix.loc['p3', 'Prop1']))
+    # Missing/NaN entries are excluded from mean approval rates.
+    self.assertEqual(matrix['Prop1'].mean(), 1.0)
+    self.assertAlmostEqual(matrix['Prop2'].mean(), 2.0 / 3.0)
 
 
 if __name__ == '__main__':

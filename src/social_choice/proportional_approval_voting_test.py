@@ -1,3 +1,4 @@
+import logging
 import unittest
 import pandas as pd
 from src.social_choice import proportional_approval_voting
@@ -146,6 +147,39 @@ class ProportionalApprovalVotingTest(unittest.TestCase):
         selected_slate=['P4'],
     )
     self.assertEqual(slate, ['P4', 'P1', 'P3'])
+
+  def test_get_pav_slate_treats_nan_as_non_approval(self):
+    matrix = pd.DataFrame(
+        {
+            'P1': [1.0, float('nan'), float('nan')],
+            'P2': [0.0, 1.0, 1.0],
+        },
+        index=['v1', 'v2', 'v3'],
+    )
+    slate = proportional_approval_voting.get_pav_slate(['P1', 'P2'], matrix, 2)
+    # P1 has only 1 approval (NaNs must not count as True), so P2 wins first.
+    self.assertEqual(slate, ['P2', 'P1'])
+
+  def test_get_pav_slate_deduplicates_columns_and_handles_missing_candidate(
+      self,
+  ):
+    previous_disable = logging.root.manager.disable
+    logging.disable(logging.NOTSET)
+    self.addCleanup(logging.disable, previous_disable)
+
+    matrix = pd.DataFrame(
+        [[1.0, 0.0, 0.0], [1.0, 0.0, 1.0]],
+        columns=['P1', 'P1', 'P2'],
+        index=['v1', 'v2'],
+    )
+    with self.assertLogs(level='WARNING') as captured:
+      slate = proportional_approval_voting.get_pav_slate(
+          ['P1', 'P1', 'P2', 'Missing'], matrix, 2
+      )
+    self.assertEqual(slate, ['P1', 'P2'])
+    self.assertTrue(
+        any('Duplicate candidate columns' in msg for msg in captured.output)
+    )
 
 
 if __name__ == '__main__':

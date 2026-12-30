@@ -2,9 +2,30 @@
 Implementation of the Bridging-Based Representation social choice algorithm.
 """
 
+import logging
+
 import pandas as pd
-import numpy as np
+
 from src.social_choice import schulze
+
+
+def _approval_mask(votes: pd.Series) -> pd.Series:
+  """Returns a boolean Series treating missing/NaN values as non-approvals."""
+  return votes.where(votes.notna(), False).astype(bool)
+
+
+def _deduplicate_columns(approval_matrix: pd.DataFrame) -> pd.DataFrame:
+  """Drops duplicate candidate columns while logging a warning once."""
+  if not approval_matrix.columns.has_duplicates:
+    return approval_matrix
+  is_duplicated = approval_matrix.columns.duplicated()
+  duplicate_cols = approval_matrix.columns[is_duplicated].unique().tolist()
+  logging.warning(
+      "Duplicate candidate columns found in approval_matrix (%s); keeping"
+      " first occurrence of each.",
+      duplicate_cols,
+  )
+  return approval_matrix.loc[:, ~is_duplicated]
 
 
 def _calculate_pav_score(
@@ -13,9 +34,11 @@ def _calculate_pav_score(
     approval_matrix: pd.DataFrame,
 ) -> float:
   """Calculates the PAV score for a single candidate proposition."""
-  # Get the set of participants who approve of this candidate.
-  # We cast to bool to ensure boolean indexing, even if the matrix contains floats.
-  approvers = approval_matrix[approval_matrix[candidate].astype(bool)].index
+  if candidate not in approval_matrix.columns:
+    return 0.0
+  candidate_votes = approval_matrix[candidate]
+  # Treat NaN (missing or errored votes) as non-approvals before indexing.
+  approvers = approval_matrix[_approval_mask(candidate_votes)].index
   current_depths = representation_counts.loc[approvers]
 
   # The score is the sum of the marginal utility for each approver.
@@ -50,7 +73,7 @@ def get_pav_slate(
     candidate_propositions: list[str],
     approval_matrix: pd.DataFrame,
     k: int,
-    selected_slate: list[str] = None,
+    selected_slate: list[str] | None = None,
     # similarity_penalty args will go here in Phase 2
 ) -> list[str]:
   """
@@ -64,15 +87,28 @@ def get_pav_slate(
   if len(selected_slate) >= k:
     return selected_slate
 
-  # --- Calculate current representation state from scratch ---
+  approval_matrix = _deduplicate_columns(approval_matrix)
+
+  # Calculate current representation state from scratch.
   if not selected_slate:
     representation_counts = pd.Series(0, index=approval_matrix.index)
   else:
-    representation_counts = approval_matrix[selected_slate].sum(axis=1)
+    unique_selected = [
+        prop
+        for prop in dict.fromkeys(selected_slate)
+        if prop in approval_matrix.columns
+    ]
+    if not unique_selected:
+      representation_counts = pd.Series(0, index=approval_matrix.index)
+    else:
+      representation_counts = (
+          approval_matrix[unique_selected].apply(_approval_mask).sum(axis=1)
+      )
 
   # --- Recursive Step: Find and add the best next candidate ---
+  selected_set = set(selected_slate)
   candidate_pool = [
-      p for p in candidate_propositions if p not in selected_slate
+      p for p in dict.fromkeys(candidate_propositions) if p not in selected_set
   ]
   if not candidate_pool:
     return selected_slate
@@ -110,6 +146,7 @@ def run_schulze_pav_selection(
   schulze_ranking = schulze.get_schulze_ranking(ranked_choice_results)
   schulze_winner = schulze_ranking["top_propositions"][0]
 
+  approval_matrix = _deduplicate_columns(approval_matrix)
   candidate_propositions = approval_matrix.columns.tolist()
 
   # Initialize the recursion with the Schulze winner as the initial slate.

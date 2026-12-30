@@ -308,13 +308,11 @@ def parse_llm_approval_response(resp: dict, job: dict) -> dict:
       )
       if is_last_attempt:
         logging.warning(
-            "Incomplete approval votes on final attempt (%d of %d statements);"
-            " defaulting missing statements to False.",
+            "Accepting partial approval votes on final attempt (%d of %d"
+            " statements); omitting missing statements.",
             len(approval_dict),
             len(statements),
         )
-        for statement_text in statements:
-          approval_dict.setdefault(statement_text, False)
       else:
         raise ValueError(
             f"Incomplete voting. Expected {len(statements)} unique statement"
@@ -681,14 +679,34 @@ def build_approval_matrix(
     approval_results_df: pd.DataFrame,
     approval_scale: ApprovalScale | None = None,
 ) -> pd.DataFrame:
-  """Builds a participant-by-proposition approval matrix from raw results."""
+  """Builds a participant-by-proposition approval matrix from raw results.
+
+  Missing or errored (participant, proposition) entries are preserved as NaN so
+  downstream approval rates exclude failed evaluations rather than counting them
+  as disapprovals.
+
+  Args:
+    approval_results_df: Output DataFrame from `run_simulated_jury`.
+    approval_scale: Unused; retained for signature compatibility.
+
+  Returns:
+    DataFrame indexed by `participant_id` with one column per proposition.
+  """
   del approval_scale
   approvals = []
   for _, row in approval_results_df.iterrows():
     participant_id = row["data_row"]["participant_id"]
-    # The result is a dictionary mapping proposition to boolean approval
-    for proposition, approved in row["result"].items():
-      if proposition == "error":
+    result = row["result"]
+    if not isinstance(result, dict):
+      logging.warning(
+          "Skipping non-dict simulated jury result for participant %s"
+          " (type=%s).",
+          participant_id,
+          type(result).__name__,
+      )
+      continue
+    for proposition, approved in result.items():
+      if proposition == "error" or pd.isna(approved):
         continue
       approvals.append({
           "participant_id": participant_id,
@@ -700,12 +718,8 @@ def build_approval_matrix(
     return pd.DataFrame()
 
   approval_df = pd.DataFrame(approvals)
-  print(f"DEBUG: dtypes of approval_df before pivot:\n{approval_df.dtypes}")
-  # Pivot to create the matrix: participants as index, propositions as columns
-  approval_matrix = approval_df.pivot_table(
+  return approval_df.pivot_table(
       index="participant_id",
       columns="proposition",
       values="approved",
-      fill_value=False,
   )
-  return approval_matrix

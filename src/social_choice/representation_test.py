@@ -31,6 +31,23 @@ class RepresentationTest(unittest.TestCase):
     self.assertEqual(len(top_3), 3)
     self.assertEqual(top_3, ['A', 'D', 'C'])
 
+  def test_run_greedy_selection_handles_float_and_nan(self):
+    topic_df = pd.DataFrame({'opinion': ['A', 'B']})
+    all_voter_ids = [1, 2, 3]
+    approval_matrix = pd.DataFrame(
+        {
+            'A': [1.0, float('nan'), float('nan')],
+            'B': [0.0, 1.0, 1.0],
+        },
+        index=all_voter_ids,
+    )
+    self.assertEqual(
+        representation.run_greedy_selection(
+            topic_df, all_voter_ids, approval_matrix, k=2
+        ),
+        ['B', 'A'],
+    )
+
 
 if __name__ == '__main__':
   unittest.main()
