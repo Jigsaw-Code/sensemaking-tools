@@ -412,7 +412,8 @@ def evaluate_nuanced_propositions(
     participants_df: Validated participant panel DataFrame.
     candidates_df: Unified DataFrame with ``statement_id``, ``source``
       (``initial`` or ``nuanced``), ``topic``, and ``proposition`` columns.
-    approval_matrix: Participant-by-proposition boolean approval DataFrame.
+    approval_matrix: Participant-by-proposition approval DataFrame (raw vote
+      labels or legacy boolean/numeric values, with NaN for missing votes).
     requested_combinations: Optional requested nuanced count.
     generation_stats: Optional novelty/duplicate counts from
       ``build_unified_candidates_dataframe``.

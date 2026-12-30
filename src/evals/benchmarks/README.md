@@ -303,7 +303,9 @@ When `--output_dir` is provided, the benchmark writes four files:
   metrics for spreadsheet tracking or automated regression checks.
 - `proposition_scores.csv`: Per-proposition approval rates and Schulze/PAV
   ranks.
-- `approval_matrix.csv`: Raw 18-participant × 6-proposition boolean vote table.
+- `approval_matrix.csv`: Raw 18-participant × 6-proposition vote table
+  preserving `ApprovalScale` labels (with blank cells for missing or failed
+  votes; legacy boolean/numeric matrices are also accepted on reload).
 
 **Recommended workflow for interpreting a run and acting on results:**
 
@@ -438,7 +440,9 @@ When `--output_dir` is provided, the benchmark writes five files:
   metrics and vote-flip records.
 - `candidate_scores.csv`: Per-proposition approval rates and Schulze/PAV ranks
   for all initial and novel nuanced candidates.
-- `approval_matrix.csv`: Raw 18-participant × candidate boolean vote table.
+- `approval_matrix.csv`: Raw 18-participant × candidate vote table preserving
+  `ApprovalScale` labels (with blank cells for missing or failed votes; legacy
+  boolean/numeric matrices are also accepted on reload).
 - `generated_nuanced_propositions.csv`: Raw propositions returned by
   `combine_propositions`, reusable with `--score_only` for shared-judge
   comparisons across multiple generator models.

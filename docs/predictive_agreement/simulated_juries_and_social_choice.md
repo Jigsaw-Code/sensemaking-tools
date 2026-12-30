@@ -52,10 +52,27 @@ Ties in the selected bridging metric are broken deterministically by overall app
 
 ## Inspecting Segment Breakdowns and Offline Re-Scoring
 
-Two optional flags make Simulated Jury outputs transparent and reusable:
+Three optional flags make Simulated Jury outputs transparent and reusable:
 
-- **`--include_segment_rates`:** Appends one `segment_<name>` column per demographic segment to the results CSV so reviewers can immediately verify whether a top-ranked amendment lifted skeptical groups without alienating original supporters.
-- **`--output_approval_matrix_csv`:** Writes the full participant-by-candidate approval matrix to CSV. Because LLM voting is the most expensive stage, saving this matrix lets analysts inspect individual vote distributions or recompute alternative bridging metrics and segment definitions offline using `src/social_choice/bridging.py` without making additional model calls.
+- **`--include_segment_rates`:** Appends one `segment_<name>` column per
+  demographic segment to the results CSV so reviewers can immediately verify
+  whether a top-ranked amendment lifted skeptical groups without alienating
+  original supporters.
+- **`--output_approval_matrix_csv`:** Writes the full participant-by-candidate
+  approval matrix to CSV, preserving raw `ApprovalScale` vote labels (such as
+  `"Agree"`, `"Disagree"`, and `"Neither Agree nor Disagree"`) with blank cells
+  for missing or failed evaluations (excluded from approval rates). Because LLM
+  voting is the most expensive stage, saving this matrix lets analysts inspect
+  full vote distributions or recompute alternative bridging metrics and segment
+  definitions offline (binarize with
+  `src.simulated_jury.simulated_jury.binarize_approval_matrix` before passing to
+  `src/social_choice/bridging.py`) without making additional model calls.
+- **`--cached_approval_matrix`:** Loads a previously saved approval matrix CSV
+  and reuses every non-empty `(participant, statement)` cell, simulating only
+  missing or blank/`NaN` cells (such as newly added statements, new
+  participants, or prior transient failures). Full cache hits in `approval` mode
+  skip model initialization altogether. Pair with `--output_approval_matrix_csv`
+  (including the same path for in-place backfill) to persist the merged matrix.
 
 ## Complete Command Examples
 

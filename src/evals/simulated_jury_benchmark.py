@@ -289,7 +289,8 @@ def evaluate_simulated_jury(
     participants_df: Validated participant panel DataFrame.
     propositions_df: Validated test propositions DataFrame containing
       ``expected_approve_ids`` and ``expected_reject_ids``.
-    approval_matrix: Participant-by-proposition boolean approval DataFrame.
+    approval_matrix: Participant-by-proposition approval DataFrame (raw vote
+      labels or legacy boolean/numeric values, with NaN for missing votes).
     config: Optional benchmark configuration.
     schulze_ranks: Optional mapping from proposition text to 1-based Schulze
       rank across the test propositions.
