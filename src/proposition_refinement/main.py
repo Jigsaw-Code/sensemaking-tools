@@ -494,6 +494,10 @@ async def run_jury_by_opinion(world_model, args, jury_pool_df, sim_jury_model):
     if "opinion_level_bridging_scores" not in by_opinion_df.columns:
       by_opinion_df["opinion_level_bridging_scores"] = pd.Series(dtype="object")
 
+  binary_initial_matrix = _get_binary_approval_matrix(
+      world_model, "initial_approval_matrix"
+  )
+
   for index, row in by_opinion_df.iterrows():
     if "propositions" not in row or row["propositions"].empty:
       print(
@@ -571,61 +575,87 @@ async def run_jury_by_opinion(world_model, args, jury_pool_df, sim_jury_model):
 
     # --- Bridging Selection (if enabled) ---
     if args.run_pav_selection:
-      if (
-          "initial_approval_matrix" not in world_model
-          or world_model["initial_approval_matrix"].empty
-      ):
-        print(
-            "  - WARNING: Cannot run bridging selection for opinion"
-            f" '{row['opinion']}' due to missing approval matrix."
-        )
-        continue
-
-      # Filter the main approval matrix for the propositions in this opinion group
-      opinion_approval_matrix = world_model["initial_approval_matrix"][
-          propositions
-      ]
-
-      pav_slate = proportional_approval_voting.run_schulze_pav_selection(
-          ranked_choice_results=jury_preferences,
-          approval_matrix=opinion_approval_matrix,
-          k=len(propositions),  # Get a full ranking
+      pav_slate = _compute_opinion_pav_ranking(
+          row["opinion"], propositions, jury_preferences, binary_initial_matrix
       )
+      if pav_slate is None:
+        continue
       by_opinion_df.at[index, "opinion_level_pav_ranking"] = pav_slate
 
     if has_bridging:
-      if (
-          "initial_approval_matrix" not in world_model
-          or world_model["initial_approval_matrix"].empty
-      ):
-        logging.warning(
-            "Cannot compute bridging ranking for opinion '%s' due to missing"
-            " approval matrix.",
-            row["opinion"],
-        )
-        continue
-      available_props = [
-          prop
-          for prop in propositions
-          if prop in world_model["initial_approval_matrix"].columns
-      ]
-      if not available_props:
-        continue
-      opinion_approval_matrix = world_model["initial_approval_matrix"][
-          available_props
-      ]
-      bridging_df = bridging.rank_by_bridging(
-          opinion_approval_matrix,
+      bridging_df = _compute_opinion_bridging_scores(
+          row["opinion"],
+          propositions,
+          binary_initial_matrix,
           segment_memberships,
-          metric=bridging_metric,
-          min_segment_size=min_segment_size,
+          bridging_metric,
+          min_segment_size,
       )
+      if bridging_df is None:
+        continue
       by_opinion_df.at[index, "opinion_level_bridging_ranking"] = bridging_df[
           "candidate"
       ].tolist()
       by_opinion_df.at[index, "opinion_level_bridging_scores"] = bridging_df
 
   return world_model
+
+
+def _get_binary_approval_matrix(world_model: dict, key: str) -> pd.DataFrame:
+  """Returns a binarized approval matrix for ``key``, or an empty DataFrame."""
+  raw_matrix = world_model.get(key)
+  if isinstance(raw_matrix, pd.DataFrame) and not raw_matrix.empty:
+    return simulated_jury.binarize_approval_matrix(raw_matrix)
+  return pd.DataFrame()
+
+
+def _compute_opinion_pav_ranking(
+    opinion: str,
+    propositions: list[str],
+    jury_preferences: list[list[str]],
+    binary_initial_matrix: pd.DataFrame,
+) -> list[str] | None:
+  """Computes the opinion-level Schulze-PAV ranking, or None if unavailable."""
+  if binary_initial_matrix.empty:
+    print(
+        "  - WARNING: Cannot run bridging selection for opinion"
+        f" '{opinion}' due to missing approval matrix."
+    )
+    return None
+  return proportional_approval_voting.run_schulze_pav_selection(
+      ranked_choice_results=jury_preferences,
+      approval_matrix=binary_initial_matrix[propositions],
+      k=len(propositions),  # Get a full ranking
+  )
+
+
+def _compute_opinion_bridging_scores(
+    opinion: str,
+    propositions: list[str],
+    binary_initial_matrix: pd.DataFrame,
+    segment_memberships,
+    bridging_metric: str,
+    min_segment_size: int,
+) -> pd.DataFrame | None:
+  """Computes opinion-level bridging scores, or None if unavailable."""
+  if binary_initial_matrix.empty:
+    logging.warning(
+        "Cannot compute bridging ranking for opinion '%s' due to missing"
+        " approval matrix.",
+        opinion,
+    )
+    return None
+  available_props = [
+      prop for prop in propositions if prop in binary_initial_matrix.columns
+  ]
+  if not available_props:
+    return None
+  return bridging.rank_by_bridging(
+      binary_initial_matrix[available_props],
+      segment_memberships,
+      metric=bridging_metric,
+      min_segment_size=min_segment_size,
+  )
 
 
 def _aggregate_propositions_for_topic(
@@ -638,8 +668,10 @@ def _aggregate_propositions_for_topic(
   if not any("propositions" in row for _, row in topic_group.iterrows()):
     return pd.DataFrame()
 
-  # Calculate approval rates for all propositions in the matrix once for efficiency
-  all_approval_rates = approval_matrix.mean()
+  # Calculate approval rates for all propositions once for efficiency.
+  all_approval_rates = simulated_jury.binarize_approval_matrix(
+      approval_matrix
+  ).mean()
 
   enriched_props_list = []
   for _, row in topic_group.iterrows():
@@ -684,6 +716,10 @@ async def run_jury_by_topic(world_model, args, jury_pool_df, sim_jury_model):
     segment_memberships = bridging.extract_segment_memberships_from_args(
         jury_pool_df, args
     )
+
+  binary_initial_matrix = _get_binary_approval_matrix(
+      world_model, "initial_approval_matrix"
+  )
 
   for topic, group in by_opinion_df.groupby("topic"):
     print(f"\n--- Aggregating and running jury for topic: {topic} ---")
@@ -772,19 +808,14 @@ async def run_jury_by_topic(world_model, args, jury_pool_df, sim_jury_model):
     # --- PAV Selection (if enabled) ---
     topic_pav_ranking = []
     if args.run_pav_selection:
-      if (
-          "initial_approval_matrix" not in world_model
-          or world_model["initial_approval_matrix"].empty
-      ):
+      if binary_initial_matrix.empty:
         print(
             f"  - WARNING: Cannot run bridging selection for topic '{topic}'"
             " due to missing approval matrix."
         )
       else:
-        # Filter the main approval matrix for the propositions in this topic group
-        topic_approval_matrix = world_model["initial_approval_matrix"][
-            unique_propositions
-        ]
+        # Filter the binarized approval matrix for this topic group.
+        topic_approval_matrix = binary_initial_matrix[unique_propositions]
 
         topic_pav_ranking = (
             proportional_approval_voting.run_schulze_pav_selection(
@@ -797,10 +828,7 @@ async def run_jury_by_topic(world_model, args, jury_pool_df, sim_jury_model):
     topic_bridging_ranking = []
     topic_bridging_scores = pd.DataFrame()
     if has_bridging:
-      if (
-          "initial_approval_matrix" not in world_model
-          or world_model["initial_approval_matrix"].empty
-      ):
+      if binary_initial_matrix.empty:
         logging.warning(
             "Cannot compute bridging ranking for topic '%s' due to missing"
             " approval matrix.",
@@ -810,12 +838,10 @@ async def run_jury_by_topic(world_model, args, jury_pool_df, sim_jury_model):
         available_props = [
             prop
             for prop in unique_propositions
-            if prop in world_model["initial_approval_matrix"].columns
+            if prop in binary_initial_matrix.columns
         ]
         if available_props:
-          topic_approval_matrix = world_model["initial_approval_matrix"][
-              available_props
-          ]
+          topic_approval_matrix = binary_initial_matrix[available_props]
           topic_bridging_scores = bridging.rank_by_bridging(
               topic_approval_matrix,
               segment_memberships,
@@ -826,7 +852,7 @@ async def run_jury_by_topic(world_model, args, jury_pool_df, sim_jury_model):
 
     # Find the original, nested proposition data for the final propositions
     all_props_in_topic = _aggregate_propositions_for_topic(
-        group, world_model["initial_approval_matrix"]
+        group, binary_initial_matrix
     )
     selected_candidate_pool = (
         set(final_ranking) | set(topic_bridging_ranking)
@@ -1075,6 +1101,9 @@ async def rank_nuanced_propositions(
   nuanced_approval_matrix = world_model.get(
       "nuanced_approval_matrix", pd.DataFrame()
   )
+  binary_nuanced_matrix = _get_binary_approval_matrix(
+      world_model, "nuanced_approval_matrix"
+  )
 
   nuanced_jury_preferences = []
   if not nuanced_jury_results_df.empty:
@@ -1117,8 +1146,8 @@ async def rank_nuanced_propositions(
       else:
         pav_ranking = proportional_approval_voting.run_schulze_pav_selection(
             ranked_choice_results=nuanced_jury_preferences,
-            approval_matrix=nuanced_approval_matrix,
-            k=len(nuanced_approval_matrix.columns),  # Get a full ranking
+            approval_matrix=binary_nuanced_matrix,
+            k=len(binary_nuanced_matrix.columns),  # Get a full ranking
         )
         world_model["nuanced_pav_ranking"] = pav_ranking
         primary_ranking = pav_ranking
@@ -1145,7 +1174,7 @@ async def rank_nuanced_propositions(
           participants_df, args
       )
       nuanced_bridging_df = bridging.rank_by_bridging(
-          nuanced_approval_matrix,
+          binary_nuanced_matrix,
           segment_memberships,
           metric=bridging_config.metric,
           min_segment_size=bridging_config.min_segment_size,

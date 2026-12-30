@@ -20,7 +20,10 @@ import sys
 import unittest
 from unittest import mock
 
+import pandas as pd
+
 from src.world_model import main as world_model_main
+from src.world_model import world_model
 
 
 class WorldModelMainCliTest(unittest.TestCase):
@@ -48,6 +51,25 @@ class WorldModelMainCliTest(unittest.TestCase):
     self.assertEqual(ctx.exception.code, 1)
     self.assertEqual(stdout_buf.getvalue(), "")
     self.assertIn("Error:", stderr_buf.getvalue())
+
+  def test_get_all_nuanced_propositions_binarizes_raw_votes(self):
+    wm_data = {
+        "nuanced_propositions": pd.DataFrame(
+            [{"result": ["Prop A", "Prop B"]}]
+        ),
+        "nuanced_approval_matrix": pd.DataFrame(
+            {
+                "Prop A": ["Strongly Agree", "Disagree"],
+                "Prop B": ["Neither Agree nor Disagree", float("nan")],
+            },
+            index=["p1", "p2"],
+        ),
+    }
+    df = world_model.get_all_nuanced_propositions(wm_data).set_index(
+        "proposition"
+    )
+    self.assertAlmostEqual(df.loc["Prop A", "approval_rate"], 0.5)
+    self.assertAlmostEqual(df.loc["Prop B", "approval_rate"], 0.0)
 
 
 if __name__ == "__main__":

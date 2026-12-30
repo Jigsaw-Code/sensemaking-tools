@@ -6,6 +6,8 @@ import json
 from typing import Union, Optional
 import logging
 
+from src.simulated_jury import simulated_jury
+
 
 def load_world_model(file_path: str) -> Union[pd.DataFrame, dict]:
   """
@@ -61,7 +63,9 @@ def get_selected_by_opinion_propositions(world_model_data, top_n=None):
   # Pre-calculate approval rates if the matrix is available
   approval_rates = None
   if 'initial_approval_matrix' in world_model_data:
-    approval_rates = world_model_data['initial_approval_matrix'].mean()
+    approval_rates = simulated_jury.binarize_approval_matrix(
+        world_model_data['initial_approval_matrix']
+    ).mean()
 
   results = []
   for _, row in by_opinion_df.iterrows():
@@ -167,7 +171,9 @@ def get_selected_nuanced_propositions(world_model_data, top_n=None):
   # Pre-calculate approval rates if the matrix is available
   approval_rates = None
   if 'nuanced_approval_matrix' in world_model_data:
-    approval_rates = world_model_data['nuanced_approval_matrix'].mean()
+    approval_rates = simulated_jury.binarize_approval_matrix(
+        world_model_data['nuanced_approval_matrix']
+    ).mean()
 
   schulze_ranking = world_model_data.get('nuanced_schulze_ranking', [])
   pav_ranking = world_model_data.get('nuanced_pav_ranking', [])
@@ -227,9 +233,13 @@ def get_participant_data(world_model_data, data_source='both'):
     return pd.DataFrame()
 
   if data_source == 'r1':
-    return pd.concat(r1_dfs, ignore_index=True).drop_duplicates(subset=['participant_id'])
+    return pd.concat(r1_dfs, ignore_index=True).drop_duplicates(
+        subset=['participant_id']
+    )
   elif data_source == 'r2':
-    return pd.concat(r2_dfs, ignore_index=True).drop_duplicates(subset=['participant_id'])
+    return pd.concat(r2_dfs, ignore_index=True).drop_duplicates(
+        subset=['participant_id']
+    )
   else:  # both
     r1_full = pd.concat(r1_dfs, ignore_index=True).drop_duplicates(
         subset=['participant_id']
@@ -361,7 +371,9 @@ def get_all_nuanced_propositions(world_model_data):
 
   # --- Enrich with Approval Rate ---
   if 'nuanced_approval_matrix' in world_model_data:
-    approval_rates = world_model_data['nuanced_approval_matrix'].mean()
+    approval_rates = simulated_jury.binarize_approval_matrix(
+        world_model_data['nuanced_approval_matrix']
+    ).mean()
     results_df['approval_rate'] = results_df['proposition'].map(approval_rates)
   else:
     results_df['approval_rate'] = None

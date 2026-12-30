@@ -24,35 +24,6 @@ import pandas as pd
 
 from src.simulated_jury import simulated_jury
 
-POSITIVE_APPROVAL_STRINGS: frozenset[str] = frozenset(
-    {"true", "1", "1.0", "+1", "yes"}
-    | {vote.strip().lower() for vote in simulated_jury.POSITIVE_APPROVAL_VOTES}
-)
-
-_ALL_SCALE_OPTIONS = frozenset(
-    option.strip().lower()
-    for scale in simulated_jury.ApprovalScale
-    for option in simulated_jury.ApprovalScale.get_options(scale)
-)
-
-NEGATIVE_APPROVAL_STRINGS: frozenset[str] = frozenset(
-    {"false", "0", "0.0", "-1", "no", "neither", "neutral", "none", "n/a"}
-    | (_ALL_SCALE_OPTIONS - POSITIVE_APPROVAL_STRINGS)
-)
-
-
-def _is_missing(val: Any) -> bool:
-  """Returns True if ``val`` is None, NaN, or pandas NA."""
-  if val is None:
-    return True
-  if isinstance(val, (float, np.floating)):
-    return math.isnan(float(val))
-  try:
-    result = pd.isna(val)
-    return bool(result) if isinstance(result, (bool, np.bool_)) else False
-  except (TypeError, ValueError):
-    return False
-
 
 def _coerce_bool_with_kind(val: Any) -> tuple[bool, str | None]:
   """Coerces a cell value to bool and classifies coercion anomalies.
@@ -65,24 +36,8 @@ def _coerce_bool_with_kind(val: Any) -> tuple[bool, str | None]:
     ``"missing"`` for ``None``/``NaN``/``pd.NA``, or ``"unexpected"`` for
     unrecognized non-numeric strings.
   """
-  if isinstance(val, (bool, np.bool_)):
-    return bool(val), None
-  if _is_missing(val):
-    return False, "missing"
-  if isinstance(val, (int, float, np.integer, np.floating)):
-    return float(val) > 0.0, None
-  text = str(val).strip().lower()
-  if text in POSITIVE_APPROVAL_STRINGS:
-    return True, None
-  if text in NEGATIVE_APPROVAL_STRINGS:
-    return False, None
-  try:
-    numeric = float(text)
-  except ValueError:
-    return False, "unexpected"
-  if math.isnan(numeric):
-    return False, "missing"
-  return numeric > 0.0, None
+  parsed, kind = simulated_jury.parse_approval_vote(val)
+  return (bool(parsed) if parsed is not None else False), kind
 
 
 def coerce_bool(val: Any) -> bool:

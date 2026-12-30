@@ -816,17 +816,20 @@ class RunAnalysisTest(unittest.IsolatedAsyncioTestCase):
           pd.DataFrame([
               {
                   "data_row": {"participant_id": "p1"},
-                  "result": {"A": True, "B": False},
+                  "result": {
+                      "A": "Agree",
+                      "B": "Neither Agree nor Disagree",
+                  },
               },
               {
                   "data_row": {"participant_id": "p2"},
-                  "result": {"A": True, "B": True},
+                  "result": {"A": "Strongly Agree"},
               },
           ]),
           {},
       )
 
-      await main.run_from_csv(
+      results_df = await main.run_from_csv(
           participants_csv,
           statements_csv,
           output_csv,
@@ -836,13 +839,16 @@ class RunAnalysisTest(unittest.IsolatedAsyncioTestCase):
       )
 
       self.assertTrue(os.path.exists(matrix_csv))
-      matrix_df = pd.read_csv(matrix_csv)
+      matrix_df = pd.read_csv(matrix_csv, keep_default_na=False, na_values=[""])
       self.assertEqual(list(matrix_df.columns), ["participant_id", "A", "B"])
       by_pid = matrix_df.set_index("participant_id")
-      self.assertAlmostEqual(by_pid.loc["p1", "A"], 1.0)
-      self.assertAlmostEqual(by_pid.loc["p1", "B"], 0.0)
-      self.assertAlmostEqual(by_pid.loc["p2", "A"], 1.0)
-      self.assertAlmostEqual(by_pid.loc["p2", "B"], 1.0)
+      self.assertEqual(by_pid.loc["p1", "A"], "Agree")
+      self.assertEqual(by_pid.loc["p1", "B"], "Neither Agree nor Disagree")
+      self.assertEqual(by_pid.loc["p2", "A"], "Strongly Agree")
+      self.assertTrue(pd.isna(by_pid.loc["p2", "B"]))
+      rates = results_df.set_index("statement")["agree_rate"]
+      self.assertAlmostEqual(rates.loc["A"], 1.0)
+      self.assertAlmostEqual(rates.loc["B"], 0.0)
 
   @mock.patch.object(
       simulated_jury,

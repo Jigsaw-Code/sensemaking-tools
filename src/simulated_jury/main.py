@@ -250,8 +250,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
       default=None,
       type=str,
       help=(
-          "Optional path to save the participant-by-statement binary approval"
-          " matrix CSV (requires 'approval' or 'schulze_pav' voting mode)."
+          "Optional path to save the participant-by-statement approval matrix"
+          " CSV preserving raw vote labels, with blank cells for missing or"
+          " failed votes (requires 'approval' or 'schulze_pav' voting mode)."
       ),
   )
   parser.add_argument(
@@ -486,6 +487,7 @@ async def _run_analysis_with_matrix(
     working_statements_df = working_statements_df.drop(columns=["agree_rate"])
 
   approval_matrix = pd.DataFrame()
+  binary_approval_matrix = pd.DataFrame()
   segment_rate_cols: tuple[str, ...] = ()
 
   if config.voting_mode in ("approval", "schulze_pav"):
@@ -510,14 +512,17 @@ async def _run_analysis_with_matrix(
     approval_matrix = simulated_jury.build_approval_matrix(
         approval_results_df, approval_scale=config.approval_scale
     )
-    agree_rate = approval_matrix.mean().rename("agree_rate")
+    binary_approval_matrix = simulated_jury.binarize_approval_matrix(
+        approval_matrix
+    )
+    agree_rate = binary_approval_matrix.mean().rename("agree_rate")
     working_statements_df = working_statements_df.merge(
         agree_rate, left_on=statement_column, right_index=True, how="left"
     )
     if segment_memberships is not None and config.bridging_config is not None:
       working_statements_df, segment_rate_cols = _append_bridging_metrics(
           working_statements_df,
-          approval_matrix,
+          binary_approval_matrix,
           segment_memberships,
           statement_column=statement_column,
           group_by=config.group_by,
@@ -582,10 +587,10 @@ async def _run_analysis_with_matrix(
         ] = (rank_idx + 1)
 
       if config.voting_mode == "schulze_pav":
-        if approval_matrix.empty:
+        if binary_approval_matrix.empty:
           raise RuntimeError("Approval matrix is empty; cannot compute PAV.")
 
-        group_approval_matrix = approval_matrix[group_statements]
+        group_approval_matrix = binary_approval_matrix[group_statements]
         pav_slate = proportional_approval_voting.run_schulze_pav_selection(
             ranked_choice_results=jury_preferences,
             approval_matrix=group_approval_matrix,
@@ -677,7 +682,8 @@ async def run_from_csv(
     model: Explicit `BaseModel` instance used for all jury LLM calls.
     config: Immutable algorithmic and formatting configuration.
     output_approval_matrix_csv: Optional path to write the participant-by-
-      statement binary approval matrix CSV when approval voting runs.
+      statement approval matrix CSV (preserving raw vote labels) when approval
+      voting runs.
 
   Returns:
     Aggregated results DataFrame written to `output_csv`.

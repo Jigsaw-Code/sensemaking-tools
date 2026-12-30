@@ -260,7 +260,7 @@ class SimulatedJuryTest(unittest.TestCase):
       approvals = simulated_jury.parse_llm_approval_response(
           {'text': result}, job_last
       )
-    self.assertEqual(approvals, {'Statement A': True})
+    self.assertEqual(approvals, {'Statement A': 'Agree'})
     mock_warn.assert_called_once()
 
   def test_generate_approval_vote_prompt_with_additional_context(self):
@@ -463,6 +463,55 @@ class SimulatedJuryTest(unittest.TestCase):
     # Missing/NaN entries are excluded from mean approval rates.
     self.assertEqual(matrix['Prop1'].mean(), 1.0)
     self.assertAlmostEqual(matrix['Prop2'].mean(), 2.0 / 3.0)
+
+  def test_parse_and_binarize_preserves_raw_scale_labels(self):
+    previous_disable = logging.root.manager.disable
+    logging.disable(logging.NOTSET)
+    self.addCleanup(logging.disable, previous_disable)
+
+    raw_json = (
+        '{"votes": ['
+        '{"statement_letter": "A", "vote": "Strongly Agree"},'
+        '{"statement_letter": "B", "vote": "Neither Agree nor Disagree"},'
+        '{"statement_letter": "C", "vote": "Disagree"}'
+        '], "reasoning": "ok"}'
+    )
+    job = {'shuffled_statements': ['Prop A', 'Prop B', 'Prop C']}
+    parsed = simulated_jury.parse_llm_approval_response({'text': raw_json}, job)
+    self.assertEqual(
+        parsed,
+        {
+            'Prop A': 'Strongly Agree',
+            'Prop B': 'Neither Agree nor Disagree',
+            'Prop C': 'Disagree',
+        },
+    )
+
+    df = pd.DataFrame([
+        {'data_row': {'participant_id': 'p1'}, 'result': parsed},
+        {
+            'data_row': {'participant_id': 'p2'},
+            'result': {'Prop A': 'Somewhat Agree', 'Prop C': 'unexpected-val'},
+        },
+    ])
+    raw_matrix = simulated_jury.build_approval_matrix(df)
+    self.assertEqual(raw_matrix.loc['p1', 'Prop A'], 'Strongly Agree')
+    self.assertEqual(
+        raw_matrix.loc['p1', 'Prop B'], 'Neither Agree nor Disagree'
+    )
+    self.assertTrue(pd.isna(raw_matrix.loc['p2', 'Prop B']))
+
+    with self.assertLogs(level='WARNING') as captured:
+      binary = simulated_jury.binarize_approval_matrix(raw_matrix)
+    self.assertTrue(
+        any('unexpected vote value' in msg for msg in captured.output)
+    )
+    self.assertEqual(binary.loc['p1', 'Prop A'], 1.0)
+    self.assertEqual(binary.loc['p1', 'Prop B'], 0.0)
+    self.assertEqual(binary.loc['p1', 'Prop C'], 0.0)
+    self.assertEqual(binary.loc['p2', 'Prop A'], 1.0)
+    self.assertTrue(pd.isna(binary.loc['p2', 'Prop B']))
+    self.assertTrue(pd.isna(binary.loc['p2', 'Prop C']))
 
 
 if __name__ == '__main__':

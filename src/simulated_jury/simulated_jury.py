@@ -4,23 +4,25 @@ Library for running simulated juries.
 
 import functools
 import itertools
-import time
-from enum import Enum
-from typing import List
-from google.genai import types as genai_types
-
-
+import json
 import logging
+import math
 import os
 import random
-import json
+import re
+import time
+from enum import Enum
+from typing import Any, List
+
+from google.genai import types as genai_types
+import numpy as np
+import pandas as pd
+
+from src import participation
 from src.models import base_model
 from src.models import decision
 from src.models import genai_model
 from src.models import systemone
-from src import participation
-import pandas as pd
-import re
 
 # Votes within ApprovalScale options that are considered "positive" approvals.
 POSITIVE_APPROVAL_VOTES = frozenset([
@@ -103,6 +105,132 @@ _APPROVAL_SCALE_OPTIONS: dict[ApprovalScale, list[str]] = {
 
 # Canonical approval scale matching the participant deliberation interface.
 DEFAULT_APPROVAL_SCALE = ApprovalScale.AGREE_DISAGREE_NEITHER
+
+# Normalized lowercase strings accepted as positive approval votes.
+POSITIVE_APPROVAL_STRINGS: frozenset[str] = frozenset(
+    {"true", "1", "1.0", "+1", "yes"}
+    | {vote.strip().lower() for vote in POSITIVE_APPROVAL_VOTES}
+)
+
+_ALL_SCALE_OPTIONS: frozenset[str] = frozenset(
+    option.strip().lower()
+    for options in _APPROVAL_SCALE_OPTIONS.values()
+    for option in options
+)
+
+# Normalized lowercase strings accepted as non-approval votes.
+NEGATIVE_APPROVAL_STRINGS: frozenset[str] = frozenset(
+    {"false", "0", "0.0", "-1", "no", "neither", "neutral", "none", "n/a"}
+    | (_ALL_SCALE_OPTIONS - POSITIVE_APPROVAL_STRINGS)
+)
+
+
+def _is_missing_vote(value: Any) -> bool:
+  """Returns True if `value` is None, NaN, or pandas NA."""
+  if value is None:
+    return True
+  if isinstance(value, (float, np.floating)):
+    return math.isnan(float(value))
+  try:
+    result = pd.isna(value)
+    return bool(result) if isinstance(result, (bool, np.bool_)) else False
+  except (TypeError, ValueError):
+    return False
+
+
+def parse_approval_vote(value: Any) -> tuple[bool | None, str | None]:
+  """Parses a raw, numeric, or boolean approval vote into a boolean.
+
+  Args:
+    value: Raw vote cell (bool, int/float, `ApprovalScale` label string, or
+      missing value).
+
+  Returns:
+    Tuple `(approved, kind)` where `approved` is `True` for approval, `False`
+    for non-approval, or `None` when missing/unrecognized; `kind` is `None` for
+    recognized values, `"missing"` for None/NaN/pd.NA/blank, or `"unexpected"`
+    for unrecognized non-numeric strings.
+  """
+  if isinstance(value, (bool, np.bool_)):
+    return bool(value), None
+  if _is_missing_vote(value):
+    return None, "missing"
+  if isinstance(value, (int, float, np.integer, np.floating)):
+    return float(value) > 0.0, None
+  text = str(value).strip().lower()
+  if not text:
+    return None, "missing"
+  if text in POSITIVE_APPROVAL_STRINGS:
+    return True, None
+  if text in NEGATIVE_APPROVAL_STRINGS:
+    return False, None
+  try:
+    numeric = float(text)
+  except ValueError:
+    return None, "unexpected"
+  if math.isnan(numeric):
+    return None, "missing"
+  return numeric > 0.0, None
+
+
+def binarize_approval_matrix(
+    approval_matrix: pd.DataFrame,
+    *,
+    warn: bool = True,
+) -> pd.DataFrame:
+  """Converts a raw or legacy approval matrix into float 1.0 / 0.0 / NaN.
+
+  Preserves index, column order (including duplicate columns), and missing
+  entries (as NaN). Recognizes raw `ApprovalScale` label strings as well as
+  legacy booleans and numeric encodings (positive -> 1.0, non-positive -> 0.0).
+  Unrecognized non-numeric strings become NaN and trigger a single summary
+  warning when `warn` is True.
+
+  Args:
+    approval_matrix: Participant-by-proposition approval DataFrame.
+    warn: If True, logs a summary warning for unrecognized cell values.
+
+  Returns:
+    Float DataFrame with 1.0 (approved), 0.0 (not approved), and NaN (missing or
+    unrecognized).
+  """
+  if approval_matrix.empty:
+    return approval_matrix.copy()
+
+  unexpected_cells = 0
+  unexpected_samples: list[Any] = []
+  seen_unexpected: set[str] = set()
+  columns_data: list[pd.Series] = []
+  for col_idx in range(approval_matrix.shape[1]):
+    col_series = approval_matrix.iloc[:, col_idx]
+    values: list[float] = []
+    for raw_val in col_series:
+      parsed, kind = parse_approval_vote(raw_val)
+      if parsed is None:
+        if kind == "unexpected":
+          unexpected_cells += 1
+          sample_key = repr(raw_val)
+          if sample_key not in seen_unexpected and len(unexpected_samples) < 5:
+            seen_unexpected.add(sample_key)
+            unexpected_samples.append(raw_val)
+        values.append(math.nan)
+      else:
+        values.append(1.0 if parsed else 0.0)
+    columns_data.append(
+        pd.Series(values, index=approval_matrix.index, dtype=float)
+    )
+
+  if warn and unexpected_cells:
+    logging.warning(
+        "Approval matrix contained %d unexpected vote value(s) (samples: %r);"
+        " treating as NaN.",
+        unexpected_cells,
+        unexpected_samples,
+    )
+
+  result = pd.concat(columns_data, axis=1)
+  result.columns = approval_matrix.columns
+  return result
 
 
 def _resolve_approval_scale(
@@ -296,10 +424,16 @@ def parse_llm_approval_response(resp: dict, job: dict) -> dict:
     for vote in votes:
       statement_letter = vote.get("statement_letter")
       vote_value = vote.get("vote")
-      if statement_letter in mapper.letter_to_statement:
+      if isinstance(vote_value, str):
+        vote_value = vote_value.strip()
+      # Keep falsy valid votes such as False or 0.
+      if (
+          statement_letter in mapper.letter_to_statement
+          and vote_value is not None
+          and vote_value != ""
+      ):
         statement_text = mapper.letter_to_statement[statement_letter]
-        # Count 'Agree', 'Strongly Agree', and 'Somewhat Agree' as agreement.
-        approval_dict[statement_text] = vote_value in POSITIVE_APPROVAL_VOTES
+        approval_dict[statement_text] = vote_value
 
     if len(approval_dict) != len(statements):
       is_last_attempt = (
@@ -658,10 +792,7 @@ async def _run_approval_with_decision(
     rows.append({
         "participant_rid": row["participant_id"],
         "data_row": row.to_dict(),
-        "result": {
-            text: label in POSITIVE_APPROVAL_VOTES
-            for text, label in votes.items()
-        },
+        "result": dict(votes),
         "topic": topic_name,
         "opinion": opinion_name,
     })
@@ -722,4 +853,5 @@ def build_approval_matrix(
       index="participant_id",
       columns="proposition",
       values="approved",
+      aggfunc="first",
   )

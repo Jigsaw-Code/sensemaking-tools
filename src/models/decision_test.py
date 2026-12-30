@@ -72,9 +72,9 @@ def _answers_for(payload: dict) -> dict:
           "confidence": 0.8,
       }
     else:
-      level = 0 if "minimality" in question["instructions"] else len(
-          question["criteria"]
-      ) - 1
+      level = 0
+      if "minimality" not in question["instructions"]:
+        level = len(question["criteria"]) - 1
       answers[key] = {
           "type": "score",
           "score": float(level),
@@ -295,6 +295,7 @@ class DecisionTests(unittest.TestCase):
 
   def test_rejects_an_error_payload(self):
     """Tests that an error payload raises an HTTP failure."""
+
     def transport(url: str, body: bytes) -> bytes:
       """Returns a canned System One response."""
       return b'{"error": "clef does not support chat"}'
@@ -467,9 +468,7 @@ class DecisionTests(unittest.TestCase):
         )
     )
 
-    self.assertEqual(
-        updated[0].quotes[0].topic.subtopics[0].name, "More buses"
-    )
+    self.assertEqual(updated[0].quotes[0].topic.subtopics[0].name, "More buses")
 
   def test_content_scorer_uses_decision_client_without_gemini(self):
     """Tests that ContentScorer scores without a Gemini client."""
@@ -487,8 +486,8 @@ class DecisionTests(unittest.TestCase):
     self.assertEqual(rows[0]["scores"]["TOXICITY"], 0.08)
     self.assertEqual(transport.bodies[0]["model"], "clef")
 
-  def test_approval_votes_map_to_positive_labels(self):
-    """Tests that approval votes map to positive labels."""
+  def test_approval_votes_preserve_raw_labels(self):
+    """Tests that approval votes preserve raw ApprovalScale labels."""
     client, _ = _client()
     frame = pd.DataFrame(
         [{"participant_id": "p1", "survey_text": "I want more buses."}]
@@ -506,7 +505,7 @@ class DecisionTests(unittest.TestCase):
 
     self.assertEqual(stats["decision_model"], "clef")
     self.assertEqual(stats["n_complete_fails"], 0)
-    self.assertTrue(results.iloc[0]["result"]["Add bus lanes."])
+    self.assertEqual(results.iloc[0]["result"]["Add bus lanes."], "Agree")
     self.assertIn("participant_id", results.iloc[0]["data_row"])
 
   def test_approval_votes_include_additional_context(self):
@@ -553,6 +552,7 @@ class DecisionTests(unittest.TestCase):
 
   def test_out_of_range_choice_is_a_parse_error(self):
     """Tests that an unknown choice key is a parse error."""
+
     def transport(url: str, body: bytes) -> bytes:
       """Returns a canned System One response."""
       return json.dumps({
@@ -640,6 +640,7 @@ class DecisionTests(unittest.TestCase):
 
   def test_reads_answers_inside_a_result_envelope(self):
     """Tests that a Workers AI result envelope is unwrapped."""
+
     def transport(url: str, body: bytes) -> bytes:
       """Returns a canned System One response."""
       return json.dumps({
