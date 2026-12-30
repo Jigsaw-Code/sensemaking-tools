@@ -632,7 +632,7 @@ class WorldModelBuilderTest(unittest.TestCase):
       "src.propositions.input_csv_validation.is_r2_df_missing_required_column",
       return_value=None,
   )
-  def test_main_optimization_prop_count_1(
+  def test_main_optimization_prop_count_0(
       self,
       mock_is_r2_valid,
       mock_is_r1_valid,
@@ -642,7 +642,8 @@ class WorldModelBuilderTest(unittest.TestCase):
       mock_genai_model,
       mock_analyze_opinion,
   ):
-    """Tests the optimization when prop_count=1 and include_opinion=True."""
+    """Tests the optimization when prop_count=0 and include_opinion=True."""
+    del mock_is_r2_valid, mock_is_r1_valid, mock_save_csv
     mock_read_csv.return_value = self.df_r1
     mock_model_instance = self._setup_main_mocks(
         mock_genai_model, mock_analyze_opinion
@@ -656,7 +657,7 @@ class WorldModelBuilderTest(unittest.TestCase):
         self.output_dir,
         "--gemini_api_key",
         "test_key",
-        "--prop_count=1",
+        "--prop_count=0",
         "--include_opinion",  # Default is True, but being explicit
     ]
     with mock.patch.object(sys, "argv", test_args):
@@ -905,7 +906,7 @@ class WorldModelBuilderTest(unittest.TestCase):
       "src.propositions.input_csv_validation.is_r1_df_missing_required_column",
       return_value=None,
   )
-  def test_main_optimization_prop_count_1_preserves_topic(
+  def test_main_optimization_prop_count_0_preserves_topic(
       self,
       mock_is_r1_valid,
       mock_read_csv,
@@ -913,7 +914,7 @@ class WorldModelBuilderTest(unittest.TestCase):
       mock_save_pickle,
       mock_get_model,
   ):
-    """Tests prop_count=1 fast path preserves topic without merge collision."""
+    """Tests prop_count=0 fast path preserves topic without merge collision."""
     del mock_is_r1_valid, mock_save_csv
     mock_read_csv.return_value = pd.DataFrame({
         "participant_id": [1, 2, 3],
@@ -930,7 +931,7 @@ class WorldModelBuilderTest(unittest.TestCase):
         self.output_dir,
         "--gemini_api_key",
         "test_key",
-        "--prop_count=1",
+        "--prop_count=0",
         "--include_opinion",
         "--include_other_opinions",
     ]
@@ -1169,6 +1170,75 @@ class WorldModelBuilderTest(unittest.TestCase):
     mock_get_model.assert_called_once_with(
         gemini_api_key=None, model_name="gemini-3.5-flash"
     )
+
+  @mock.patch(
+      "src.propositions.proposition_generator.analyze_and_allocate_by_opinion"
+  )
+  @mock.patch("src.propositions.proposition_generator.model_factory.get_model")
+  @mock.patch("src.propositions.world_model_util.save_dataframe_to_pickle")
+  @mock.patch("src.propositions.world_model_util.save_propositions_as_csv")
+  @mock.patch("src.propositions.world_model_util.read_csv_to_dataframe")
+  @mock.patch(
+      "src.propositions.input_csv_validation.is_r1_df_missing_required_column",
+      return_value=None,
+  )
+  def test_main_prop_count_1_include_opinion_calls_model(
+      self,
+      mock_is_r1_valid,
+      mock_read_csv,
+      mock_save_csv,
+      mock_save_pickle,
+      mock_get_model,
+      mock_analyze_opinion,
+  ):
+    """Tests prop_count=1 with include_opinion=True requests 1 new statement."""
+    del mock_is_r1_valid, mock_save_csv, mock_save_pickle
+    mock_read_csv.return_value = self.df_r1
+    mock_model_instance = self._setup_main_mocks(
+        mock_get_model, mock_analyze_opinion
+    )
+
+    test_args = [
+        "proposition_generator.py",
+        "--r1_input_file",
+        self.r1_file,
+        "--output_dir",
+        self.output_dir,
+        "--gemini_api_key",
+        "test_key",
+        "--prop_count=1",
+        "--include_opinion",
+    ]
+    with mock.patch.object(sys, "argv", test_args):
+      asyncio.run(proposition_generator.main())
+
+    mock_model_instance.process_prompts_concurrently.assert_called_once()
+    all_prompts = mock_model_instance.process_prompts_concurrently.call_args[0][
+        0
+    ]
+    self.assertTrue(all_prompts)
+    for item in all_prompts:
+      self.assertIn("maximum of `1` **new** statements", item["prompt"])
+
+  def test_main_rejects_invalid_prop_count(self):
+    """Tests negative prop_count or 0 without include_opinion raises."""
+    cases = [
+        ["--prop_count=-1", "--include_opinion"],
+        ["--prop_count=0", "--no-include_opinion"],
+    ]
+    for extra_args in cases:
+      with self.subTest(extra_args=extra_args):
+        test_args = [
+            "proposition_generator.py",
+            "--r1_input_file",
+            self.r1_file,
+            "--output_dir",
+            self.output_dir,
+            *extra_args,
+        ]
+        with mock.patch.object(sys, "argv", test_args):
+          with self.assertRaisesRegex(ValueError, "--prop_count"):
+            asyncio.run(proposition_generator.main())
 
 
 if __name__ == "__main__":

@@ -324,7 +324,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
       "--prop_count",
       type=int,
       default=5,
-      help="How many propositions to generate per opinion.",
+      help=(
+          "Maximum number of new propositions to generate per opinion"
+          " (excluding the verbatim original when --include_opinion is set)."
+          " Passing 0 with --include_opinion returns opinions verbatim without"
+          " calling the model."
+      ),
   )
   parser.add_argument(
       "--r1_input_file",
@@ -438,6 +443,11 @@ async def main():
   """Main function to run the world model builder."""
   args = build_arg_parser().parse_args()
 
+  if args.prop_count < 0 or (args.prop_count == 0 and not args.include_opinion):
+    raise ValueError(
+        "--prop_count must be >= 1 (or 0 when --include_opinion is set)."
+    )
+
   logging.basicConfig(
       level=args.log_level.upper(),
       format="%(asctime)s - %(levelname)s - %(message)s",
@@ -489,9 +499,9 @@ async def main():
   print_shard_count = args.sample_print_shard_count
   turn_on_reasoning = args.reasoning
 
-  if args.include_opinion and args.prop_count == 1:
+  if args.include_opinion and args.prop_count == 0:
     logging.info(
-        "Optimization triggered: prop_count=1 and include_opinion=True."
+        "Optimization triggered: prop_count=0 and include_opinion=True."
         " Returning opinions verbatim without model execution."
     )
     llm_response_rows = []
