@@ -393,6 +393,35 @@ class TestEvaluationAndReporting:
     assert "Head-to-Head Schulze Winner is Nuanced=FAIL" in md
     assert "PAV Top-3 Slate Nuanced=1/2 (50.0%)" in md
 
+  def test_evaluate_skips_nan_votes_in_rates_and_vote_flips(self):
+    """Verifies NaN cells do not count as rejections or vote flips."""
+    participants_df = sj_bench.load_participants_dataset()
+    initial_df = np_bench.load_initial_propositions_dataset()
+    candidates_df, gen_stats = np_bench.build_unified_candidates_dataframe(
+        initial_df, ["Nuanced candidate."]
+    )
+    pids = participants_df["participant_id"].tolist()
+    approval_matrix = pd.DataFrame(
+        {p: ["Agree"] * len(pids) for p in candidates_df["proposition"]},
+        index=pids,
+        dtype=object,
+    )
+    approval_matrix.at[pids[0], "Nuanced candidate."] = float("nan")
+
+    report = np_bench.evaluate_nuanced_propositions(
+        participants_df=participants_df,
+        candidates_df=candidates_df,
+        approval_matrix=approval_matrix,
+        generation_stats=gen_stats,
+    )
+    assert report["summary"]["scored_participants"] == len(pids)
+    nuanced_entry = next(
+        c for c in report["candidates"] if c["source"] == "nuanced"
+    )
+    assert nuanced_entry["total_votes"] == len(pids) - 1
+    assert nuanced_entry["overall_approval"] == pytest.approx(1.0)
+    assert not report["vote_flips"]["lost_approvals"]
+
   def test_h2h_partial_rank_guard_and_exact_tie_handling(self):
     """Verifies partial rank dicts return None and exact ties report TIE."""
     participants_df = sj_bench.load_participants_dataset()
@@ -691,7 +720,7 @@ class TestCLI:
     assert report["summary"]["total_participants"] == 18
     assert report["summary"]["scored_participants"] == 17
     assert report["metrics"]["best_nuanced_overall_approval"] == pytest.approx(
-        16 / 17
+        1.0
     )
     assert report["metrics"]["nuanced_outperforms_mean_initial"]
     md = (out_dir / "nuanced_proposition_benchmark_report.md").read_text(

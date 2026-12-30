@@ -149,6 +149,26 @@ class TestDatasetValidation:
 class TestSimulatedJuryEvaluation:
   """Tests for simulated jury evaluation metrics and report generation."""
 
+  def test_evaluate_skips_nan_votes_in_rates_and_labeled_checks(self):
+    """Verifies NaN cells are excluded from total_votes and accuracy."""
+    p_df = sj_bench.load_participants_dataset()
+    props_df = sj_bench.load_propositions_dataset(participants_df=p_df)
+    matrix = _build_ideal_approval_matrix(p_df, props_df).astype(object)
+    target_row = props_df[props_df["expected_approve_ids"].astype(bool)].iloc[0]
+    target_prop = target_row["proposition"]
+    first_approve_pid = target_row["expected_approve_ids"].split(";")[0].strip()
+    assert first_approve_pid in matrix.index
+    matrix.at[first_approve_pid, target_prop] = float("nan")
+
+    report = sj_bench.evaluate_simulated_jury(p_df, props_df, matrix)
+    prop_entry = next(
+        r for r in report["per_proposition"] if r["proposition"] == target_prop
+    )
+    assert prop_entry["total_votes"] == 17
+    assert report["summary"]["labeled_approve_pairs"] == 35
+    assert report["metrics"]["expected_approve_rate"] == pytest.approx(1.0)
+    assert not report["unexpected_votes"]
+
   def test_ideal_jury_passes_all_checks_and_ranks_consensus_top(
       self, tmp_path: pathlib.Path
   ):

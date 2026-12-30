@@ -97,13 +97,13 @@ def normalize_approval_matrix(
     strict: bool = False,
     warn: bool = True,
 ) -> pd.DataFrame:
-  """Normalizes an approval matrix to booleans indexed by participant ID.
+  """Normalizes an approval matrix to nullable booleans indexed by participant ID.
 
   Strips whitespace from ``approval_matrix.index`` and requested
   ``participant_ids``, aligns rows and deduplicated columns to the requested
-  participants and propositions, and coerces every cell to a boolean (emitting
-  at most one summary warning for missing/NaN or unexpected cell values when
-  ``warn`` is ``True``).
+  participants and propositions, and converts recognized cells to ``True`` or
+  ``False`` while preserving missing/NaN and unexpected cells as ``pd.NA``
+  (emitting at most one summary warning when ``warn`` is ``True``).
 
   Args:
     approval_matrix: Raw participant-by-proposition approval DataFrame.
@@ -118,8 +118,8 @@ def normalize_approval_matrix(
       unexpected cell values.
 
   Returns:
-    Boolean DataFrame indexed by matched participant IDs with deduplicated
-    matched proposition columns.
+    Nullable ``boolean`` DataFrame indexed by matched participant IDs with
+    deduplicated matched proposition columns.
 
   Raises:
     ValueError: If ``strict=True`` and any requested participant IDs or
@@ -166,19 +166,22 @@ def normalize_approval_matrix(
   unexpected_samples: list[Any] = []
   seen_unexpected: set[str] = set()
   for col in subset.columns:
-    coerced: list[bool] = []
+    coerced: list[bool | Any] = []
     for raw_val in subset[col]:
-      value, kind = _coerce_bool_with_kind(raw_val)
+      value, kind = simulated_jury.parse_approval_vote(raw_val)
       if kind == "missing":
         missing_cells += 1
+        coerced.append(pd.NA)
       elif kind == "unexpected":
         unexpected_cells += 1
         sample_key = repr(raw_val)
         if sample_key not in seen_unexpected and len(unexpected_samples) < 5:
           seen_unexpected.add(sample_key)
           unexpected_samples.append(raw_val)
-      coerced.append(value)
-    subset[col] = pd.Series(coerced, index=subset.index, dtype=bool)
+        coerced.append(pd.NA)
+      else:
+        coerced.append(bool(value))
+    subset[col] = pd.Series(coerced, index=subset.index, dtype="boolean")
 
   if warn and (missing_cells or unexpected_cells):
     parts: list[str] = []
@@ -190,7 +193,7 @@ def normalize_approval_matrix(
           f" {unexpected_samples!r})"
       )
     logging.warning(
-        "Approval matrix contained %s; coercing to False.",
+        "Approval matrix contained %s; preserving as NA.",
         " and ".join(parts),
     )
 
@@ -332,7 +335,7 @@ def render_approval_matrix_markdown(
     topic_col: str | None = "topic",
     heading: str = (
         "## 2. Participant × Proposition Approval Matrix"
-        " (`✓` = Approve, `·` = Disagree/Neither)"
+        " (`✓` = Approve, `·` = Disagree/Neither, `?` = Missing)"
     ),
 ) -> list[str]:
   """Renders a compact Participant x Proposition Markdown approval matrix.
@@ -407,7 +410,10 @@ def render_approval_matrix_markdown(
       continue
     pid_cell = escape_md_cell(pid)
     marks = " | ".join(
-        "✓" if bool(norm.at[pid, prop]) else "·" for _, prop in col_pairs
+        "?"
+        if pd.isna(norm.at[pid, prop])
+        else ("✓" if bool(norm.at[pid, prop]) else "·")
+        for _, prop in col_pairs
     )
     if has_topic:
       topic = escape_md_cell(str(p_row[topic_col]))

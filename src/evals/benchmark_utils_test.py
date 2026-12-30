@@ -124,8 +124,9 @@ class TestNormalizeApprovalMatrix:
       )
     assert list(norm.index) == ["p01", "p02"]
     assert list(norm.columns) == ["Prop A", "Prop B"]
+    assert str(norm["Prop A"].dtype) == "boolean"
     assert bool(norm.at["p01", "Prop A"]) is True
-    assert bool(norm.at["p02", "Prop A"]) is False
+    assert pd.isna(norm.at["p02", "Prop A"])
     assert bool(norm.at["p01", "Prop B"]) is True
     assert bool(norm.at["p02", "Prop B"]) is False
     assert any("Missing/NaN" in rec.message for rec in caplog.records)
@@ -199,8 +200,11 @@ class TestNormalizeApprovalMatrix:
     msg = caplog.records[0].message
     assert "2 Missing/NaN approval cell(s)" in msg
     assert "3 unexpected approval cell(s)" in msg
+    assert "preserving as NA" in msg
     assert "'maybe'" in msg
     assert "'unsure'" in msg
+    assert pd.isna(norm.at["p01", "Prop A"])
+    assert pd.isna(norm.at["p03", "Prop A"])
     assert bool(norm.at["p03", "Prop B"]) is True
 
 
@@ -314,4 +318,4 @@ class TestRenderApprovalMatrixMarkdown:
           participants_df, propositions_df, raw
       )
     assert not caplog.records
-    assert "| `p01` | Music | · |" in "\n".join(lines)
+    assert "| `p01` | Music | ? |" in "\n".join(lines)

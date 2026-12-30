@@ -355,8 +355,12 @@ def _compute_vote_flips(
     pid = str(p_row[config.participant_id_col]).strip()
     if pid not in norm_matrix.index:
       continue
-    v_base = bool(norm_matrix.at[pid, base_prop])
-    v_ref = bool(norm_matrix.at[pid, ref_prop])
+    raw_base = norm_matrix.at[pid, base_prop]
+    raw_ref = norm_matrix.at[pid, ref_prop]
+    if pd.isna(raw_base) or pd.isna(raw_ref):
+      continue
+    v_base = bool(raw_base)
+    v_ref = bool(raw_ref)
     topic_val = str(p_row[config.topic_col]) if has_topic else ""
     if not v_base and v_ref:
       gained.append({
@@ -429,16 +433,18 @@ def evaluate_nuanced_propositions(
   norm_matrix = benchmark_utils.normalize_approval_matrix(
       approval_matrix, pids, props
   )
-  total_votes = int(len(norm_matrix))
+  scored_participants = int(len(norm_matrix))
 
   scored: list[dict[str, Any]] = []
   for _, row in candidates_df.iterrows():
     prop = str(row[cfg.proposition_col])
     if prop not in norm_matrix.columns:
       continue
-    approve_count = int(norm_matrix[prop].sum())
+    prop_col = norm_matrix[prop]
+    prop_total_votes = int(prop_col.notna().sum())
+    approve_count = int(prop_col.sum())
     overall_approval = (
-        float(approve_count / total_votes) if total_votes else 0.0
+        float(approve_count / prop_total_votes) if prop_total_votes else 0.0
     )
     scored.append({
         "statement_id": str(row[cfg.statement_id_col]),
@@ -447,7 +453,7 @@ def evaluate_nuanced_propositions(
         "proposition": prop,
         "overall_approval": overall_approval,
         "approve_count": approve_count,
-        "total_votes": total_votes,
+        "total_votes": prop_total_votes,
         "schulze_rank": (
             int(schulze_ranks[prop])
             if schulze_ranks and prop in schulze_ranks
@@ -557,7 +563,7 @@ def evaluate_nuanced_propositions(
   report: dict[str, Any] = {
       "summary": {
           "total_participants": int(len(participants_df)),
-          "scored_participants": total_votes,
+          "scored_participants": scored_participants,
           "initial_count": len(initial_rows),
           "nuanced_count": len(nuanced_rows),
       },

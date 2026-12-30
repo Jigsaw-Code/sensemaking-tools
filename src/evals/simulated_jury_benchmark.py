@@ -309,7 +309,6 @@ def evaluate_simulated_jury(
   norm_matrix = benchmark_utils.normalize_approval_matrix(
       approval_matrix, pids, props
   )
-  total_votes = int(len(norm_matrix))
 
   per_proposition: list[dict[str, Any]] = []
   expected_approve_votes: list[bool] = []
@@ -323,9 +322,11 @@ def evaluate_simulated_jury(
     if prop not in norm_matrix.columns:
       continue
 
-    approve_count = int(norm_matrix[prop].sum())
+    prop_col = norm_matrix[prop]
+    prop_total_votes = int(prop_col.notna().sum())
+    approve_count = int(prop_col.sum())
     overall_approval = (
-        float(approve_count / total_votes) if total_votes else 0.0
+        float(approve_count / prop_total_votes) if prop_total_votes else 0.0
     )
 
     approve_ids = [
@@ -341,7 +342,10 @@ def evaluate_simulated_jury(
 
     prop_approve_votes: list[bool] = []
     for pid in approve_ids:
-      voted_approve = bool(norm_matrix.at[pid, prop])
+      raw_vote = norm_matrix.at[pid, prop]
+      if pd.isna(raw_vote):
+        continue
+      voted_approve = bool(raw_vote)
       prop_approve_votes.append(voted_approve)
       if not voted_approve:
         unexpected_votes.append({
@@ -354,7 +358,10 @@ def evaluate_simulated_jury(
 
     prop_reject_votes: list[bool] = []
     for pid in reject_ids:
-      voted_approve = bool(norm_matrix.at[pid, prop])
+      raw_vote = norm_matrix.at[pid, prop]
+      if pd.isna(raw_vote):
+        continue
+      voted_approve = bool(raw_vote)
       prop_reject_votes.append(voted_approve)
       if voted_approve:
         unexpected_votes.append({
@@ -374,7 +381,7 @@ def evaluate_simulated_jury(
         "proposition": prop,
         "overall_approval": overall_approval,
         "approve_count": approve_count,
-        "total_votes": total_votes,
+        "total_votes": prop_total_votes,
         "expected_approve_count": len(prop_approve_votes),
         "expected_approve_rate": (
             float(np.mean(prop_approve_votes)) if prop_approve_votes else None
