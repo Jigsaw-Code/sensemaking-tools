@@ -29,6 +29,7 @@ from google.genai import errors as google_genai_errors
 from google.genai import types as genai_types
 from google.protobuf import duration_pb2
 from google.protobuf import json_format
+import httpx
 import pandas as pd
 import tqdm.asyncio
 
@@ -91,6 +92,10 @@ INFRA_MAX_BACKOFF_SECONDS = 60.0
 DEFAULT_MAX_STALL_MINUTES = 20
 # Maximum number of concurrent API calls. By default Genai limits to 10.
 MAX_CONCURRENT_CALLS = 100
+# Default httpx async connection pool cap when aiohttp is not installed.
+_DEFAULT_HTTPX_MAX_CONNECTIONS = 100
+# Headroom multiplier applied when sizing max_connections above concurrency.
+_HTTPX_POOL_HEADROOM_FACTOR = 2
 # Maximum delay in seconds for any retry attempt (1 hour).
 MAX_RETRY_DELAY_SECONDS = 3600
 # Timeout in seconds for API calls. Default Gemini timeout is 10 minutes.
@@ -154,6 +159,47 @@ def is_vertexai_enabled(vertexai: bool | None = None) -> bool:
   )
 
 
+def _validate_pool_limit(name: str, value: int, *, minimum: int = 1) -> int:
+  """Validates a non-boolean integer connection pool limit."""
+  if isinstance(value, bool) or not isinstance(value, int):
+    raise TypeError(f"{name} must be an integer, got {type(value).__name__}.")
+  if value < minimum:
+    raise ValueError(f"{name} must be >= {minimum}, got {value}.")
+  return value
+
+
+def _build_async_http_options(
+    max_connections: int | None = None,
+    max_keepalive_connections: int | None = None,
+) -> genai_types.HttpOptions | None:
+  """Builds ``HttpOptions`` with ``httpx.Limits`` when any limit is set."""
+  if max_connections is None and max_keepalive_connections is None:
+    return None
+  if max_connections is not None:
+    _validate_pool_limit("max_connections", max_connections, minimum=1)
+  if max_keepalive_connections is not None:
+    _validate_pool_limit(
+        "max_keepalive_connections", max_keepalive_connections, minimum=0
+    )
+  if (
+      max_connections is not None
+      and max_keepalive_connections is not None
+      and max_keepalive_connections > max_connections
+  ):
+    raise ValueError(
+        f"max_keepalive_connections ({max_keepalive_connections}) cannot exceed"
+        f" max_connections ({max_connections})."
+    )
+  return genai_types.HttpOptions(
+      async_client_args={
+          "limits": httpx.Limits(
+              max_connections=max_connections,
+              max_keepalive_connections=max_keepalive_connections,
+          )
+      }
+  )
+
+
 def create_genai_client(
     gemini_api_key: str | None = None,
     *,
@@ -161,6 +207,8 @@ def create_genai_client(
     project: str | None = None,
     location: str | None = None,
     allow_env_api_key: bool = True,
+    max_connections: int | None = None,
+    max_keepalive_connections: int | None = None,
 ) -> genai.Client:
   """Creates a ``google.genai.Client`` using either an API key or Vertex AI ADC.
 
@@ -188,6 +236,15 @@ def create_genai_client(
       ``GOOGLE_CLOUD_LOCATION``.
     allow_env_api_key: Whether to fall back to the ``GEMINI_API_KEY``
       environment variable when ``gemini_api_key`` is omitted in API-key mode.
+    max_connections: Optional ``httpx.Limits.max_connections`` ceiling passed
+      via ``HttpOptions.async_client_args``. Applies to ``google-genai``'s
+      ``httpx`` async fallback client when ``aiohttp`` is not installed
+      (when ``aiohttp`` is installed, ``google-genai`` already uses an unbounded
+      connector and ignores ``limits``).
+    max_keepalive_connections: Optional
+      ``httpx.Limits.max_keepalive_connections`` limit passed alongside
+      ``max_connections`` (must be ``>= 0`` and ``<= max_connections`` when both
+      are set).
 
   Returns:
     An initialized ``google.genai.Client`` instance.
@@ -200,6 +257,10 @@ def create_genai_client(
   explicit_api_key = _clean_optional_str(gemini_api_key)
   explicit_project = _clean_optional_str(project)
   explicit_location = _clean_optional_str(location)
+  http_options = _build_async_http_options(
+      max_connections=max_connections,
+      max_keepalive_connections=max_keepalive_connections,
+  )
 
   if is_vertexai_enabled(vertexai):
     # Check both explicit and environment API keys because google-genai reads
@@ -230,6 +291,8 @@ def create_genai_client(
       client_kwargs["project"] = resolved_project
     if resolved_location is not None:
       client_kwargs["location"] = resolved_location
+    if http_options is not None:
+      client_kwargs["http_options"] = http_options
     return genai.Client(**client_kwargs)
 
   if explicit_project is not None or explicit_location is not None:
@@ -256,7 +319,10 @@ def create_genai_client(
         f" (along with {CLOUD_PROJECT_ENV_VAR} and {CLOUD_LOCATION_ENV_VAR})."
     )
 
-  return genai.Client(vertexai=False, api_key=api_key)
+  api_key_kwargs: dict[str, Any] = {"vertexai": False, "api_key": api_key}
+  if http_options is not None:
+    api_key_kwargs["http_options"] = http_options
+  return genai.Client(**api_key_kwargs)
 
 
 def _extract_non_thought_parts(candidate: Any) -> list[Any]:
@@ -297,6 +363,8 @@ class GenaiModel(BaseModel):
       vertexai: bool | None = None,
       project: str | None = None,
       location: str | None = None,
+      max_connections: int | None = None,
+      max_keepalive_connections: int | None = None,
   ):
     """Initializes the GenaiModel.
 
@@ -327,6 +395,10 @@ class GenaiModel(BaseModel):
       location: Optional Google Cloud location for Vertex AI mode (e.g.,
         ``"global"`` or ``"us-central1"``). Falls back to
         ``GOOGLE_CLOUD_LOCATION``.
+      max_connections: Optional ``httpx`` async connection pool ceiling
+        forwarded to ``create_genai_client``.
+      max_keepalive_connections: Optional ``httpx`` async keep-alive pool limit
+        forwarded to ``create_genai_client``.
     """
     super().__init__(
         strict_array_bounds=strict_array_bounds,
@@ -335,12 +407,24 @@ class GenaiModel(BaseModel):
     if not isinstance(model_name, str):
       self.client = model_name
       self.model = "fake-model"
+      self._client_config: dict[str, Any] | None = None
+      self._client_max_connections: int | None = None
     else:
+      self._client_config = {
+          "gemini_api_key": gemini_api_key,
+          "vertexai": vertexai,
+          "project": project,
+          "location": location,
+      }
       self.client = create_genai_client(
-          gemini_api_key=gemini_api_key,
-          vertexai=vertexai,
-          project=project,
-          location=location,
+          **self._client_config,
+          max_connections=max_connections,
+          max_keepalive_connections=max_keepalive_connections,
+      )
+      self._client_max_connections = (
+          max_connections
+          if max_connections is not None
+          else _DEFAULT_HTTPX_MAX_CONNECTIONS
       )
       self.model = model_name
     self.safety_settings = (
@@ -991,6 +1075,30 @@ class GenaiModel(BaseModel):
         pbar.update(1)
       queue.task_done()
 
+  def _ensure_async_pool_capacity(self, max_concurrent_calls: int) -> None:
+    """Rebuilds the real client with a larger httpx pool when needed."""
+    if (
+        self._client_config is None
+        or self._client_max_connections is None
+        or max_concurrent_calls <= self._client_max_connections
+    ):
+      return
+    new_max_connections = max_concurrent_calls * _HTTPX_POOL_HEADROOM_FACTOR
+    new_keepalive = max_concurrent_calls
+    self.client = create_genai_client(
+        **self._client_config,
+        max_connections=new_max_connections,
+        max_keepalive_connections=new_keepalive,
+    )
+    self._client_max_connections = new_max_connections
+    logging.debug(
+        "Raised GenAI async httpx pool limit to max_connections=%d,"
+        " max_keepalive_connections=%d for max_concurrent_calls=%d.",
+        new_max_connections,
+        new_keepalive,
+        max_concurrent_calls,
+    )
+
   def start_concurrent_workers(
       self,
       response_parser: Callable[[str, dict[str, Any]], Any],
@@ -1030,6 +1138,7 @@ class GenaiModel(BaseModel):
     max_concurrent_calls = base_model.resolve_max_concurrent_calls(
         max_concurrent_calls, MAX_CONCURRENT_CALLS
     )
+    self._ensure_async_pool_capacity(max_concurrent_calls)
     queue: asyncio.Queue = asyncio.Queue()
     final_results: list[dict] = []
     final_stats: list[dict] = []

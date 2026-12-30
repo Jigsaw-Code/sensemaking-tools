@@ -321,6 +321,87 @@ class GenaiModelAuthTest(unittest.TestCase):
       model = genai_model.GenaiModel(model_name='gemini-3.5-flash')
     self.assertTrue(model.client.vertexai)
 
+  def test_real_client_init_with_pool_limits(self):
+    """Checks google.genai.Client applies httpx.Limits on the async pool."""
+    client = genai_model.create_genai_client(
+        gemini_api_key='test-key',
+        vertexai=False,
+        max_connections=600,
+        max_keepalive_connections=300,
+    )
+    pool = client._api_client._async_httpx_client._transport._pool
+    self.assertEqual(pool._max_connections, 600)
+    self.assertEqual(pool._max_keepalive_connections, 300)
+    client.close()
+
+  @mock.patch('google.genai.Client')
+  def test_vertexai_client_forwards_pool_limits(self, mock_client):
+    """Checks Vertex AI mode forwards httpx.Limits via HttpOptions."""
+    with mock.patch.dict(
+        os.environ, {'GOOGLE_GENAI_USE_VERTEXAI': 'true'}, clear=True
+    ):
+      genai_model.create_genai_client(
+          project='my-proj',
+          location='global',
+          max_connections=400,
+          max_keepalive_connections=200,
+      )
+    _, kwargs = mock_client.call_args
+    self.assertTrue(kwargs['vertexai'])
+    limits = kwargs['http_options'].async_client_args['limits']
+    self.assertEqual(limits.max_connections, 400)
+    self.assertEqual(limits.max_keepalive_connections, 200)
+
+  def test_invalid_pool_limits_rejected(self):
+    """Checks invalid pool limits fail fast before client creation."""
+    for kwargs, error in (
+        ({'max_connections': 0}, ValueError),
+        ({'max_connections': -5}, ValueError),
+        ({'max_connections': True}, TypeError),
+        ({'max_keepalive_connections': -1}, ValueError),
+        ({'max_keepalive_connections': False}, TypeError),
+        ({'max_connections': 10, 'max_keepalive_connections': 11}, ValueError),
+    ):
+      with self.subTest(kwargs=kwargs):
+        with self.assertRaises(error):
+          genai_model.create_genai_client(
+              gemini_api_key='test-key', vertexai=False, **kwargs
+          )
+
+  @mock.patch('src.models.genai_model.create_genai_client')
+  def test_start_concurrent_workers_resizes_pool_only_above_capacity(
+      self, mock_create
+  ):
+    """Checks pool grows lazily when concurrency exceeds current capacity."""
+    model = genai_model.GenaiModel(
+        model_name='gemini-3.5-flash', gemini_api_key='test-key', vertexai=False
+    )
+    self.assertEqual(mock_create.call_count, 1)
+
+    with mock.patch.object(
+        genai_model.asyncio, 'create_task', side_effect=lambda c: c.close()
+    ):
+      # At default capacity (100), client is not rebuilt.
+      model.start_concurrent_workers(
+          response_parser=lambda r, j: r, max_concurrent_calls=100
+      )
+      self.assertEqual(mock_create.call_count, 1)
+
+      # Above default capacity (300), client is rebuilt with 2x headroom.
+      model.start_concurrent_workers(
+          response_parser=lambda r, j: r, max_concurrent_calls=300
+      )
+      self.assertEqual(mock_create.call_count, 2)
+      _, kwargs = mock_create.call_args
+      self.assertEqual(kwargs['max_connections'], 600)
+      self.assertEqual(kwargs['max_keepalive_connections'], 300)
+
+      # Subsequent calls within the new 600 limit do not rebuild again.
+      model.start_concurrent_workers(
+          response_parser=lambda r, j: r, max_concurrent_calls=500
+      )
+      self.assertEqual(mock_create.call_count, 2)
+
 
 class GenaiModelMaxConcurrentCallsTest(unittest.TestCase):
   """Invalid max_concurrent_calls is rejected at each public entry point."""
