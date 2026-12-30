@@ -28,7 +28,7 @@ This guide provides step-by-step instructions for running the Sensemaking tools.
 
 Before you begin, ensure you have the following installed:
 
-* **Python 3** and **pip3**
+* **Python 3.12+** and **pip3**
 * **Node.js** and **NPM** (required for the interactive visualization step)
 * A **Gemini API Key** — or a **Google Cloud project with Vertex AI** authenticated via Application Default Credentials (ADC) — and optionally a Google Cloud API Key for DLP
 
