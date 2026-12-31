@@ -130,6 +130,38 @@ class MaxConcurrentCallsArgTest(unittest.TestCase):
     self.assertIn("must be an integer >= 1", stderr.getvalue())
 
 
+class PositiveIntArgTest(unittest.TestCase):
+  """Tests for runner_utils.positive_int_arg."""
+
+  def test_accepts_positive_integers(self):
+    """Strings for integers >= 1 parse to ints."""
+    for value, expected in (("1", 1), ("5", 5), ("100", 100)):
+      with self.subTest(value=value):
+        self.assertEqual(runner_utils.positive_int_arg(value), expected)
+
+  def test_rejects_invalid_values(self):
+    """Non-positive and non-integer strings raise ArgumentTypeError."""
+    for value in ("0", "-3", "abc", "2.5", ""):
+      with self.subTest(value=value):
+        with self.assertRaises(argparse.ArgumentTypeError):
+          runner_utils.positive_int_arg(value)
+
+  def test_argparse_surfaces_specific_error(self):
+    """argparse shows our message rather than a generic 'invalid value'."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--count", type=runner_utils.positive_int_arg, default=None
+    )
+    self.assertIsNone(parser.parse_args([]).count)
+    self.assertEqual(parser.parse_args(["--count", "5"]).count, 5)
+
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+      with self.assertRaises(SystemExit):
+        parser.parse_args(["--count", "0"])
+    self.assertIn("must be an integer >= 1", stderr.getvalue())
+
+
 class AdditionalContextAndOutputLanguageTest(unittest.TestCase):
   """Tests for runner_utils.get_additional_context and add_additional_context_args."""
 

@@ -51,6 +51,31 @@ def max_concurrent_calls_arg(value: str) -> int:
     ) from e
 
 
+def positive_int_arg(value: str) -> int:
+  """Argparse `type=` validator requiring an integer >= 1.
+
+  Args:
+      value: The raw command-line string.
+
+  Returns:
+      The parsed integer, which is >= 1.
+
+  Raises:
+      argparse.ArgumentTypeError: If `value` is not an integer >= 1.
+  """
+  try:
+    parsed = int(value)
+  except (TypeError, ValueError) as e:
+    raise argparse.ArgumentTypeError(
+        f"invalid value {value!r}: must be an integer >= 1."
+    ) from e
+  if parsed < 1:
+    raise argparse.ArgumentTypeError(
+        f"invalid value {value!r}: must be an integer >= 1."
+    )
+  return parsed
+
+
 def setup_logging(log_level_str: str, output_dir: Optional[str] = None) -> str:
   """Configures logging to both console and multi-level files.
 

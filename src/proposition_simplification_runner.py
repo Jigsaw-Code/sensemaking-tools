@@ -47,21 +47,6 @@ _DEFAULT_MODEL_NAME = "gemini-3.5-flash"
 _DEFAULT_PROPOSITION_COLUMN = "proposition"
 
 
-def _positive_int_arg(value: str) -> int:
-  """Argparse `type=` validating an integer >= 1."""
-  try:
-    parsed = int(value)
-  except ValueError as exc:
-    raise argparse.ArgumentTypeError(
-        f"invalid value {value!r}: must be an integer >= 1."
-    ) from exc
-  if parsed < 1:
-    raise argparse.ArgumentTypeError(
-        f"invalid value {value!r}: must be an integer >= 1."
-    )
-  return parsed
-
-
 def _positive_float_arg(value: str) -> float:
   """Argparse `type=` validating a float > 0."""
   try:
@@ -193,7 +178,7 @@ def get_args(argv: abc.Sequence[str] | None = None) -> argparse.Namespace:
   )
   parser.add_argument(
       "--max_sentences",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=proposal_simplifier.DEFAULT_MAX_SENTENCES,
       help=(
           "Maximum allowable sentence count. Default:"
@@ -202,7 +187,7 @@ def get_args(argv: abc.Sequence[str] | None = None) -> argparse.Namespace:
   )
   parser.add_argument(
       "--max_words",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=None,
       help=(
           "Optional maximum allowable word count. Unset by default so"
@@ -211,7 +196,7 @@ def get_args(argv: abc.Sequence[str] | None = None) -> argparse.Namespace:
   )
   parser.add_argument(
       "--max_attempts",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=proposal_simplifier.DEFAULT_MAX_ATTEMPTS,
       help=(
           "Maximum rewrite attempts per proposition. Default:"

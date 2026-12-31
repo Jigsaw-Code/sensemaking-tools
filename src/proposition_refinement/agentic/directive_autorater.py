@@ -344,16 +344,6 @@ def _validate_non_negative_float(name: str, value: float) -> float:
   return float(value)
 
 
-def _positive_int_arg(value: str) -> int:
-  """Argparse `type=` validating an integer >= 1."""
-  try:
-    return _validate_positive_int("value", int(value))
-  except (TypeError, ValueError) as exc:
-    raise argparse.ArgumentTypeError(
-        f"invalid value {value!r}: must be an integer >= 1."
-    ) from exc
-
-
 def _non_negative_float_arg(value: str) -> float:
   """Argparse `type=` validating a finite float >= 0."""
   try:
@@ -1215,7 +1205,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
   )
   parser.add_argument(
       "--max_new_components",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=candidate_drafts.MAX_NEW_COMPONENTS,
       help=(
           "Maximum permitted primary new mechanisms/components. Default:"
@@ -1224,7 +1214,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
   )
   parser.add_argument(
       "--max_new_sentences",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=candidate_drafts.MAX_NEW_SENTENCES,
       help=(
           "Maximum permitted net added sentences beyond the seed proposal."
@@ -1243,7 +1233,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
   )
   parser.add_argument(
       "--max_attempts",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=DEFAULT_MAX_ATTEMPTS,
       help=(
           "Maximum retry attempts per item on model or parse errors. Default:"

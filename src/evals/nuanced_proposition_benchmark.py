@@ -83,31 +83,6 @@ class NuancedPropositionBenchmarkConfig:
   proposition_col: str = "proposition"
 
 
-def _positive_int_arg(value: str) -> int:
-  """Argparse ``type=`` validator requiring an integer >= 1.
-
-  Args:
-    value: Raw command-line string.
-
-  Returns:
-    Parsed integer >= 1.
-
-  Raises:
-    argparse.ArgumentTypeError: If ``value`` is not an integer >= 1.
-  """
-  try:
-    parsed = int(value)
-  except ValueError as exc:
-    raise argparse.ArgumentTypeError(
-        f"invalid value {value!r}: must be an integer >= 1."
-    ) from exc
-  if parsed < 1:
-    raise argparse.ArgumentTypeError(
-        f"invalid value {value!r}: must be an integer >= 1."
-    )
-  return parsed
-
-
 def load_initial_propositions_dataset(
     csv_path: str | pathlib.Path = DEFAULT_INITIAL_PROPOSITIONS_CSV,
     config: NuancedPropositionBenchmarkConfig | None = None,
@@ -1044,7 +1019,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
   )
   parser.add_argument(
       "--num_combinations",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=DEFAULT_NUM_COMBINATIONS,
       help=(
           "Number of nuanced propositions to request from combine_propositions"
@@ -1060,7 +1035,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
   )
   parser.add_argument(
       "--approval_batch_size",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=DEFAULT_APPROVAL_BATCH_SIZE,
       help=(
           "Propositions scored per simulated jury approval call (>= 1;"

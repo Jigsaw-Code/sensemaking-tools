@@ -287,16 +287,6 @@ def _validate_non_negative_float(name: str, value: float) -> float:
   return float(value)
 
 
-def _positive_int_arg(value: str) -> int:
-  """Argparse `type=` validating an integer >= 1."""
-  try:
-    return _validate_positive_int("value", int(value))
-  except (TypeError, ValueError) as exc:
-    raise argparse.ArgumentTypeError(
-        f"invalid value {value!r}: must be an integer >= 1."
-    ) from exc
-
-
 def _non_negative_float_arg(value: str) -> float:
   """Argparse `type=` validating a finite float >= 0."""
   try:
@@ -1157,7 +1147,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
   )
   parser.add_argument(
       "--evidence_char_budget",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=DEFAULT_EVIDENCE_CHAR_BUDGET,
       help=(
           "Maximum character budget for recovered session evidence. Default:"
@@ -1176,7 +1166,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
   )
   parser.add_argument(
       "--max_attempts",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=DEFAULT_MAX_ATTEMPTS,
       help=f"Maximum attempts per item. Default: {DEFAULT_MAX_ATTEMPTS}.",
   )

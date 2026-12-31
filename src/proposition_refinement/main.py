@@ -31,21 +31,6 @@ from src.models import model_factory
 DEFAULT_SIMULATED_JURY_MODEL_NAME = "gemini-3.5-flash-lite"
 
 
-def _positive_int_arg(value: str) -> int:
-  """Argparse validator requiring a positive integer (>= 1)."""
-  try:
-    parsed = int(value)
-  except ValueError as err:
-    raise argparse.ArgumentTypeError(
-        f"invalid value {value!r}: must be an integer >= 1."
-    ) from err
-  if parsed < 1:
-    raise argparse.ArgumentTypeError(
-        f"invalid value {value!r}: must be an integer >= 1."
-    )
-  return parsed
-
-
 def pipeline_stage(name=None, check_fn=None):
   """
   A decorator for a pipeline stage that handles logging, checkpointing,
@@ -1265,7 +1250,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
   )
   parser.add_argument(
       "--num_nuanced_combinations",
-      type=_positive_int_arg,
+      type=runner_utils.positive_int_arg,
       default=nuanced_propositions.DEFAULT_NUM_COMBINATIONS,
       help=(
           "Number of candidate nuanced propositions to synthesize in the"
