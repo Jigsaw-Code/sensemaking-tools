@@ -42,6 +42,7 @@ import typing
 import pandas as pd
 from src import prompts
 from src import runner_utils
+from src.models import base_model
 from src.models import genai_model
 from src.models import model_factory
 from src.propositions import input_csv_validation
@@ -439,6 +440,263 @@ def build_arg_parser() -> argparse.ArgumentParser:
   return parser
 
 
+async def generate_propositions(
+    df_r1: pd.DataFrame,
+    df_r2: pd.DataFrame | None = None,
+    *,
+    model: base_model.BaseModel | None = None,
+    prop_count: int = 5,
+    reasoning: bool = False,
+    include_opinion: bool = True,
+    include_other_opinions: bool = False,
+    additional_context: str | None = None,
+    max_concurrent_calls: int | None = None,
+    save_prompt: bool = False,
+    sample_save_dir: str = "src/testdata/prompts",
+    sample_save_file_name: str = "prompt_sample",
+    sample_print_shard_count: int = 1,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+  """Generates propositions per (topic, opinion) group from categorized survey data.
+
+  Args:
+    df_r1: Validated Round 1 DataFrame containing ``participant_id``, ``topic``,
+      ``opinion``, and ``quote`` columns.
+    df_r2: Optional Round 2 DataFrame.
+    model: Generative ``BaseModel`` instance. May be ``None`` only when
+      ``include_opinion=True`` and ``prop_count=0``.
+    prop_count: Maximum number of new propositions to generate per opinion
+      (excluding the verbatim original when ``include_opinion`` is True).
+      Passing 0 with ``include_opinion=True`` returns opinions verbatim without
+      calling the model.
+    reasoning: Whether to request reasoning alongside each proposition.
+    include_opinion: Whether to ensure the verbatim opinion text is included in
+      each group's propositions.
+    include_other_opinions: Whether to include opinions named ``Other``.
+    additional_context: Optional background framing context for prompts.
+    max_concurrent_calls: Optional concurrency cap for LLM calls.
+    save_prompt: Whether to write sample prompts to disk for inspection.
+    sample_save_dir: Directory used when ``save_prompt`` is True.
+    sample_save_file_name: Base filename used when ``save_prompt`` is True.
+    sample_print_shard_count: Number of shards to print when ``save_prompt`` is
+      True.
+
+  Returns:
+    Tuple ``(merged_df, llm_response_stats)`` matching the world model output
+    schema saved by ``main()``, with an additional ``has_parsed_llm_output``
+    boolean column recording whether each group had a non-empty parsed
+    proposition list prior to any ``include_opinion`` backfill.
+
+  Raises:
+    ValueError: If ``prop_count`` is negative, ``prop_count == 0`` with
+      ``include_opinion=False``, or ``model`` is ``None`` when LLM execution is
+      required.
+  """
+  if prop_count < 0 or (prop_count == 0 and not include_opinion):
+    raise ValueError(
+        "prop_count must be >= 1 (or 0 when include_opinion is True)."
+    )
+  effective_r2 = df_r2 if df_r2 is not None else pd.DataFrame()
+  split_dfs = await analyze_and_allocate_by_opinion(
+      df_r1,
+      effective_r2,
+      "topic",
+      "opinion",
+      prop_count,
+      make_every_opinion_same=True,
+      include_other_opinions=include_other_opinions,
+  )
+  if split_dfs.empty:
+    return pd.DataFrame(), pd.DataFrame([{"combined_tokens": 0}])
+
+  if include_opinion and prop_count == 0:
+    logging.info(
+        "Optimization triggered: prop_count=0 and include_opinion=True."
+        " Returning opinions verbatim without model execution."
+    )
+    llm_response_rows = []
+    for _, row in split_dfs.iterrows():
+      opinion = row["opinion"]
+      props_data = [{"proposition": opinion}]
+      if reasoning:
+        props_data[0][
+            "reasoning"
+        ] = "Original opinion returned verbatim due to optimization."
+      props_df = pd.DataFrame(props_data)
+      llm_response_rows.append({
+          "topic": row["topic"],
+          "opinion": opinion,
+          "propositions": props_df,
+          "has_parsed_llm_output": True,
+          "total_token_used": 0,
+          "prompt_token_count": 0,
+          "candidates_token_count": 0,
+          "tool_use_prompt_token_count": 0,
+          "thoughts_token_count": 0,
+      })
+    llm_response = pd.DataFrame(llm_response_rows)
+    llm_response_stats = pd.DataFrame([{"combined_tokens": 0}])
+  else:
+    if model is None:
+      raise ValueError(
+          "model must be provided unless include_opinion=True and prop_count=0."
+      )
+    all_prompts = []
+    for index, row in split_dfs.iterrows():
+      preamble = prompts.proposition_generation_generate_preamble_prompt(
+          opinion_list=split_dfs["opinion"].tolist(),
+          additional_context=additional_context,
+      )
+      instructions_prompt = (
+          prompts.proposition_generation_generate_instructions_prompt(
+              number_of_propositions=prop_count,
+              reasoning=reasoning,
+              include_opinion=include_opinion,
+          )
+      )
+      r1_prompt = prompts.proposition_generation_generate_r1_prompt_string(
+          df=row["r1_df"],
+          user_id_column_name="participant_id",
+          topic_column_name="topic",
+          opinion_column_name="opinion",
+          quote_column_name="quote",
+      )
+      r2_prompt = prompts.proposition_generation_generate_r2_prompt_string(
+          df=row["r2_df"],
+          include_non_gov_sections=False,
+      )
+      prompt = preamble + instructions_prompt + r1_prompt + r2_prompt
+
+      schema_items: dict[str, typing.Any] = {"type": "STRING"}
+      if reasoning:
+        schema_items = {
+            "type": "OBJECT",
+            "properties": {
+                "statement": {"type": "STRING"},
+                "reasoning": {"type": "STRING"},
+            },
+            "required": ["statement", "reasoning"],
+        }
+
+      all_prompts.append({
+          "topic": row["topic"],
+          "opinion": row["opinion"],
+          "prompt": prompt,
+          "allocations": row["allocations"],
+          "stats": {
+              "combined_tokens": model.estimate_token_count_needed(
+                  prompt=prompt, run_name=row["opinion"][:20]
+              )
+          },
+          "system_prompt": (
+              "You are assisting us in forming consensus opinions on an"
+              " important question."
+          ),
+          "response_mime_type": "application/json",
+          "response_schema": {
+              "type": "ARRAY",
+              "items": schema_items,
+          },
+      })
+
+      if save_prompt and index < sample_print_shard_count + 1:
+        file_name = (
+            sample_save_file_name
+            if sample_print_shard_count == 1
+            else f"{sample_save_file_name}_T{index}"
+        )
+        _save_sample_prompt_text(
+            preamble + instructions_prompt,
+            r1_prompt,
+            r2_prompt,
+            sample_save_dir,
+            file_name,
+        )
+
+    effective_concurrency = (
+        max_concurrent_calls
+        if max_concurrent_calls is not None
+        else len(all_prompts)
+    )
+    (
+        llm_response,
+        llm_response_stats,
+        _,
+        _,
+    ) = await model.process_prompts_concurrently(
+        all_prompts,
+        prompts_util.parse_proposition_response_json_reasoning
+        if reasoning
+        else prompts_util.parse_proposition_response_json,
+        effective_concurrency,
+    )
+    if (
+        "propositions" not in llm_response.columns
+        and "result" in llm_response.columns
+    ):
+      expected_prop_cols = (
+          ["proposition", "reasoning"] if reasoning else ["proposition"]
+      )
+      llm_response["propositions"] = llm_response["result"].apply(
+          lambda r: r
+          if isinstance(r, pd.DataFrame) and "proposition" in r.columns
+          else pd.DataFrame(columns=expected_prop_cols)
+      )
+    llm_response["has_parsed_llm_output"] = llm_response["propositions"].apply(
+        lambda df: bool(
+            isinstance(df, pd.DataFrame)
+            and not df.empty
+            and "proposition" in df.columns
+            and (
+                df["proposition"].notna()
+                & df["proposition"].astype(str).str.strip().ne("")
+            ).any()
+        )
+    )
+
+  if include_opinion:
+    for index, row in llm_response.iterrows():
+      propositions_df = row["propositions"]
+      opinion = row["opinion"]
+      if opinion not in propositions_df["proposition"].values:
+        new_row_data = {"proposition": opinion}
+        if reasoning:
+          new_row_data["reasoning"] = (
+              "Original opinion added because it was not present in the LLM"
+              " response."
+          )
+        new_row = pd.DataFrame([new_row_data])
+        llm_response.at[index, "propositions"] = pd.concat(
+            [propositions_df, new_row], ignore_index=True
+        )
+
+  logging.info(
+      f"Total tokens used across {len(split_dfs)} calls:"
+      f" {llm_response_stats['combined_tokens'].sum()}"
+  )
+  logging.info(f"\nStats: \n{llm_response_stats.to_string(index=False)}")
+
+  merged_df = pd.merge(
+      split_dfs,
+      llm_response[[
+          "topic",
+          "opinion",
+          "propositions",
+          "has_parsed_llm_output",
+          "total_token_used",
+          "prompt_token_count",
+          "candidates_token_count",
+          "tool_use_prompt_token_count",
+          "thoughts_token_count",
+      ]],
+      on=["topic", "opinion"],
+      how="left",
+  )
+  merged_df["has_parsed_llm_output"] = merged_df["has_parsed_llm_output"].map(
+      lambda v: bool(v) if pd.notna(v) else False
+  )
+  return merged_df, llm_response_stats
+
+
 async def main():
   """Main function to run the world model builder."""
   args = build_arg_parser().parse_args()
@@ -482,53 +740,12 @@ async def main():
     df_r2 = pd.DataFrame()
 
   logging.info(
-      "Analyzing the DataFrame structure and allocating proposisiton count by"
+      "Analyzing the DataFrame structure and allocating proposition count by"
       " opinion."
   )
 
-  split_dfs = await analyze_and_allocate_by_opinion(
-      df_r1,
-      df_r2,
-      "topic",
-      "opinion",
-      args.prop_count,
-      make_every_opinion_same=True,
-      include_other_opinions=args.include_other_opinions,
-  )
-
-  print_shard_count = args.sample_print_shard_count
-  turn_on_reasoning = args.reasoning
-
-  if args.include_opinion and args.prop_count == 0:
-    logging.info(
-        "Optimization triggered: prop_count=0 and include_opinion=True."
-        " Returning opinions verbatim without model execution."
-    )
-    llm_response_rows = []
-    for _, row in split_dfs.iterrows():
-      opinion = row["opinion"]
-      # Create propositions DataFrame.
-      props_data = [{"proposition": opinion}]
-      if turn_on_reasoning:
-        props_data[0][
-            "reasoning"
-        ] = "Original opinion returned verbatim due to optimization."
-      props_df = pd.DataFrame(props_data)
-
-      llm_response_rows.append({
-          "topic": row["topic"],
-          "opinion": opinion,
-          "propositions": props_df,
-          "total_token_used": 0,
-          "prompt_token_count": 0,
-          "candidates_token_count": 0,
-          "tool_use_prompt_token_count": 0,
-          "thoughts_token_count": 0,
-      })
-    llm_response = pd.DataFrame(llm_response_rows)
-    llm_response_stats = pd.DataFrame([{"combined_tokens": 0}])
-
-  else:
+  model: base_model.BaseModel | None = None
+  if not (args.include_opinion and args.prop_count == 0):
     gemini_api_key = args.gemini_api_key or os.environ.get("GEMINI_API_KEY")
     if (
         os.environ.get("MODEL_ENDPOINT_TYPE", "google_genai") == "google_genai"
@@ -545,148 +762,20 @@ async def main():
         gemini_api_key=gemini_api_key, model_name=args.model_name
     )
 
-    all_prompts = []
-    for index, row in split_dfs.iterrows():
-
-      preamble = prompts.proposition_generation_generate_preamble_prompt(
-          opinion_list=split_dfs["opinion"].tolist(),
-          additional_context=additional_context,
-      )
-      instructions_prompt = (
-          prompts.proposition_generation_generate_instructions_prompt(
-              number_of_propositions=args.prop_count,
-              reasoning=turn_on_reasoning,
-              include_opinion=args.include_opinion,
-          )
-      )
-      r1_prompt = prompts.proposition_generation_generate_r1_prompt_string(
-          df=row["r1_df"],
-          user_id_column_name="participant_id",
-          topic_column_name="topic",
-          opinion_column_name="opinion",
-          quote_column_name="quote",
-      )
-      r2_prompt = prompts.proposition_generation_generate_r2_prompt_string(
-          df=row["r2_df"],
-          include_non_gov_sections=False,
-      )
-      prompt = preamble + instructions_prompt + r1_prompt + r2_prompt
-
-      schema_items = {"type": "STRING"}
-      if turn_on_reasoning:
-        schema_items = {
-            "type": "OBJECT",
-            "properties": {
-                "statement": {"type": "STRING"},
-                "reasoning": {"type": "STRING"},
-            },
-            "required": ["statement", "reasoning"],
-        }
-
-      all_prompts.append({
-          "topic": row["topic"],
-          "opinion": row["opinion"],
-          "prompt": prompt,
-          "allocations": row["allocations"],
-          "stats": {
-              "combined_tokens": model.estimate_token_count_needed(
-                  prompt=prompt, run_name=row["opinion"][:20]
-              )
-          },
-          "system_prompt": (
-              "You are assisting us in forming consensus opinions on an"
-              " important question."
-          ),
-          "response_mime_type": "application/json",
-          "response_schema": {
-              "type": "ARRAY",
-              "items": schema_items,
-          },
-      })
-
-      # Log the prompts for human review.
-      if args.save_prompt and index < print_shard_count + 1:
-        file_name = (
-            args.sample_save_file_name
-            if print_shard_count == 1
-            else f"{args.sample_save_file_name}_T{index}"
-        )
-        _save_sample_prompt_text(
-            preamble + instructions_prompt,
-            r1_prompt,
-            r2_prompt,
-            args.sample_save_dir,
-            file_name,
-        )
-
-    # Start the LLM call process.
-    max_concurrent_calls = (
-        args.max_concurrent_calls
-        if args.max_concurrent_calls is not None
-        else len(all_prompts)
-    )
-    (
-        llm_response,
-        llm_response_stats,
-        _,
-        _,
-    ) = await model.process_prompts_concurrently(
-        all_prompts,
-        prompts_util.parse_proposition_response_json_reasoning
-        if turn_on_reasoning
-        else prompts_util.parse_proposition_response_json,
-        max_concurrent_calls,
-    )
-    if (
-        "propositions" not in llm_response.columns
-        and "result" in llm_response.columns
-    ):
-      expected_prop_cols = (
-          ["proposition", "reasoning"] if turn_on_reasoning else ["proposition"]
-      )
-      llm_response["propositions"] = llm_response["result"].apply(
-          lambda r: r
-          if isinstance(r, pd.DataFrame) and "proposition" in r.columns
-          else pd.DataFrame(columns=expected_prop_cols)
-      )
-
-  # Ensure the opinion text itself is included in the proposition list.
-  if args.include_opinion:
-    for index, row in llm_response.iterrows():
-      propositions_df = row["propositions"]
-      opinion = row["opinion"]
-      if opinion not in propositions_df["proposition"].values:
-        new_row_data = {"proposition": opinion}
-        if turn_on_reasoning:
-          new_row_data["reasoning"] = (
-              "Original opinion added because it was not present in the LLM"
-              " response."
-          )
-        new_row = pd.DataFrame([new_row_data])
-        llm_response.at[index, "propositions"] = pd.concat(
-            [propositions_df, new_row], ignore_index=True
-        )
-
-  logging.info(
-      f"Total tokens used across {len(split_dfs)} calls:"
-      f" {llm_response_stats['combined_tokens'].sum()}"
-  )
-  logging.info(f"\nStats: \n{llm_response_stats.to_string(index=False)}")
-
-  merged_df = pd.merge(
-      split_dfs,
-      llm_response[[
-          "topic",
-          "opinion",
-          "propositions",
-          "total_token_used",
-          "prompt_token_count",
-          "candidates_token_count",
-          "tool_use_prompt_token_count",
-          "thoughts_token_count",
-      ]],
-      on=["topic", "opinion"],
-      how="left",
+  merged_df, _ = await generate_propositions(
+      df_r1,
+      df_r2,
+      model=model,
+      prop_count=args.prop_count,
+      reasoning=args.reasoning,
+      include_opinion=args.include_opinion,
+      include_other_opinions=args.include_other_opinions,
+      additional_context=additional_context,
+      max_concurrent_calls=args.max_concurrent_calls,
+      save_prompt=args.save_prompt,
+      sample_save_dir=args.sample_save_dir,
+      sample_save_file_name=args.sample_save_file_name,
+      sample_print_shard_count=args.sample_print_shard_count,
   )
 
   output_pkl_file = os.path.join(
@@ -703,7 +792,7 @@ async def main():
   world_model_util.save_propositions_as_csv(
       df=merged_df,
       file_path=propositions_csv_file,
-      reasoning=turn_on_reasoning,
+      reasoning=args.reasoning,
       has_eval_data=False,
   )
 

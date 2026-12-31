@@ -3,9 +3,11 @@
 This directory contains labeled benchmark datasets and prompt context files for
 evaluating Sensemaker's categorization pipeline (`src/categorization_runner.py`
 via `src/evals/categorization_benchmark.py`), simulated jury
-(`src/simulated_jury/main.py` via `src/evals/simulated_jury_benchmark.py`), and
-nuanced proposition synthesis (`src/proposition_refinement/nuanced_propositions.py`
-via `src/evals/nuanced_proposition_benchmark.py`).
+(`src/simulated_jury/main.py` via `src/evals/simulated_jury_benchmark.py`),
+initial proposition generation (`src/propositions/proposition_generator.py` via
+`src/evals/proposition_generation_benchmark.py`), and nuanced proposition
+synthesis (`src/proposition_refinement/nuanced_propositions.py` via
+`src/evals/nuanced_proposition_benchmark.py`).
 
 ## Wedding Music Categorization Benchmark (`wedding_music_100.csv`)
 
@@ -483,4 +485,173 @@ GEMINI_API_KEY="your-api-key" python -m src.evals.nuanced_proposition_benchmark 
 python -m src.evals.nuanced_proposition_benchmark \
   --approval_matrix_csv /tmp/cursive_nuanced_bench/approval_matrix.csv \
   --nuanced_csv /tmp/cursive_nuanced_bench/generated_nuanced_propositions.csv
+```
+
+---
+
+## Elementary School Cursive Curriculum Proposition Generation Benchmark (`cursive_curriculum_18.csv`)
+
+This benchmark evaluates Sensemaker's **initial proposition generation** step
+(`src/propositions/proposition_generator.generate_propositions`) in isolation via
+`src/evals/proposition_generation_benchmark.py`.
+
+### Scope & Fixture Framing
+
+`cursive_curriculum_18.csv` serves here as a **lightweight plumbing and
+smoke-test benchmark** for generation wiring, structural/style checks, and
+simulated-jury scoring. Because its 6 existing opinion labels already cover
+their groups' 2–5 quotes closely — and `src/prompts.py` instructs the model to
+return only the original opinion when sufficient and avoid duplicating ideas in
+`<full_opinion_list>` — a faithful model may legitimately emit few or zero
+novel propositions on this fixture, and high-approval baseline opinions leave
+limited approval headroom. A purpose-built benchmark fixture with coarsened,
+lossy opinion labels, planted missing sub-opinions, and "sufficient" negative
+controls is planned for a follow-up PR.
+
+### What This Benchmark Checks
+
+In the world-model pipeline, `proposition_generator` takes categorized
+participant quotes grouped by `(topic, opinion)` and drafts concise,
+declarative statements to expand the candidate set with missed shared
+viewpoints without drifting away from the assigned opinion's supporters.
+
+Testing `proposition_generator` directly — separate from categorization,
+deduplication, and cross-topic nuanced synthesis — checks two layers of quality:
+
+1. **Deterministic structural and prompt-rule compliance (pass/fail checks):**
+   - **Opinion Coverage:** Does every `(topic, opinion)` group parse into valid
+     propositions from the LLM response (measured before `include_opinion=True`
+     backfill) without API, JSON, or schema failures?
+   - **Novelty, Duplicates, and Budget:** How many distinct new statements are
+     drafted beyond the verbatim input opinions, without duplicating other
+     opinions in the full opinion list or exceeding `--prop_count` per opinion?
+   - **Style Compliance:** Does each new proposition follow the prompt rules —
+     a single declarative sentence without bullet prefixes, question marks, or
+     first-person hedging (`"I think"`, `"We believe"`) — while staying within
+     the per-opinion `--prop_count` budget?
+2. **In-group faithfulness check and informational breadth/ranking metrics (via reference simulated jury):**
+   - Scores all 6 verbatim input opinions (`opinion_baseline`) alongside all
+     novel generated propositions (`generated`) in one unified shuffled
+     `simulated_jury` pass using a fixed reference jury model (skipped with a
+     warning when a clean run legitimately produces 0 novel propositions).
+   - Checks **In-Group Faithfulness** (approval rate strictly `> 50%` among the
+     exact participants who belong to that `(topic, opinion)` group — catching
+     hallucinated or off-stance drift).
+   - Reports **Out-of-Group Appeal Lift**, **Best-Per-Opinion Overall Approval
+     Lift**, and head-to-head Schulze / PAV outcomes as **informational**
+     metrics rather than hard pass/fail gates, matching the breadth-stage role
+     of initial proposition generation (where expanding the candidate set with
+     missed shared viewpoints matters more than displacing the original opinion
+     at Schulze `#1`, and downstream stages select what rises to the top).
+
+### Dataset Files
+
+This benchmark reuses `cursive_curriculum_18.csv` (18 categorized participant
+quotes across 3 topics and 6 `(topic, opinion)` groups: `op_1`–`op_6`) and
+`cursive_curriculum_context.md` directly — no additional dataset files are
+required.
+
+### Metrics Glossary
+
+- **Opinion Coverage Rate (check):** Fraction of `(topic, opinion)` groups that
+  produced at least one valid parsed proposition from the LLM prior to any
+  `include_opinion` backfill (`100%` ideal).
+- **Generation Novelty Rate:** Fraction of non-verbatim generated statements
+  that are neither exact copies of another opinion in the full opinion list nor
+  duplicates of another generated statement.
+- **Single-Sentence, Declarative Framing, & Within-Budget Rates (check):**
+  Fraction of novel generated statements that consist of a single clean
+  sentence (no bullets or multi-line paragraphs) framed declaratively (no
+  question mark or first-person hedging), paired with the fraction of
+  `(topic, opinion)` groups whose novel proposition count does not exceed
+  `--prop_count`.
+- **In-Group Faithfulness (check):** Mean approval rate of generated
+  propositions among the exact participants assigned to that proposition's
+  `(topic, opinion)` group. Matching `src/prompts.py`'s "over half" rule,
+  generated propositions must strictly exceed `50%` (`> 50%`, i.e., `2/3` for
+  `n=3`, `3/5` for `n=5`, `2/2` for `n=2`); those at or below `50%` are flagged
+  in the **Faithfulness & Style Audit**.
+- **Out-of-Group Appeal Lift (informational):** Macro-averaged per-opinion
+  change (`mean(gen_out_i) - base_out_i`) across the `m/6` covered opinions
+  that emitted novel propositions, paired with the matched `m`-opinion
+  baseline (and flat all-candidates mean for context), reported in percentage
+  points (`pp`).
+- **Overall Approval Lift (informational):** Macro-averaged per-opinion change
+  (`mean(gen_i) - base_i`) across the `m/6` covered opinions, paired with the
+  matched `m`-opinion baseline (and flat all-candidates mean for context),
+  avoiding unbalanced candidate-count weighting and unmatched baseline subsets.
+- **Best-Per-Opinion Overall Approval Lift (informational):** Mean across the
+  `m/6` covered opinions of
+  `best_generated_overall_approval − baseline_opinion_overall_approval` (`pp`),
+  paired with the matched `m`-opinion baseline so `Best − Baseline = Lift`.
+- **Opinions Improved or Matched Rate (informational):** Fraction of covered
+  opinions (reported alongside the `k/6` overall fraction) where at least one
+  faithful (`> 50%` in-group) generated proposition matches or exceeds the
+  verbatim opinion's overall approval.
+- **Head-to-Head Schulze `#1` & PAV Top-3 Slate Generated (informational):**
+  Reports whether Schulze `#1` went to `Generated`, `Baseline`, or `Tie` and
+  how many of the top-3 PAV slate slots are occupied by generated propositions.
+- **Independent Approval Scoring (`--approval_batch_size`):** Defaults to `1`
+  (matching production independent approval scoring) so baseline opinions and
+  generated propositions are scored without contrastive baseline drift or batch
+  splits; pass `--approval_batch_size N` (`N >= 1`) to opt into batched scoring.
+
+### Outputs & How to Interpret the Results
+
+When `--output_dir` is provided, the benchmark writes up to six files:
+
+- `proposition_generation_benchmark_report.md`: Human-readable report with
+  generation & agreement summary, per-opinion refinement table, full candidate
+  table, 18-row `✓` / `·` / `?` approval matrix (when jury-scored), and a
+  **Faithfulness & Style Audit**.
+- `proposition_generation_benchmark_report.json`: Machine-readable report with
+  all metrics, per-opinion rows, style violations, and faithfulness warnings.
+- `per_opinion_summary.csv`: Side-by-side comparison of each verbatim opinion
+  against its best generated proposition.
+- `candidate_scores.csv`: Overall, in-group, and out-of-group approval rates
+  plus Schulze/PAV ranks for every baseline and generated candidate.
+- `approval_matrix.csv`: Raw 18-participant × candidate vote table preserving
+  `ApprovalScale` labels (with blank cells for missing or failed votes; legacy
+  boolean/numeric matrices are also accepted on reload; omitted in
+  `--generate_only` mode).
+- `generated_propositions.csv`: Raw flattened output from
+  `proposition_generator`, reusable with `--score_only` for shared-judge model
+  comparisons.
+
+### Example Invocations
+
+```bash
+# Validate categorized dataset and context offline
+python -m src.evals.proposition_generation_benchmark --validate_only
+
+# Run generation + deterministic style checks only (no simulated jury calls)
+GEMINI_API_KEY="your-api-key" python -m src.evals.proposition_generation_benchmark \
+  --generate_only \
+  --generation_model_name gemini-3.5-flash \
+  --prop_count 2 \
+  --output_dir /tmp/cursive_propgen_style
+
+# Run generation and score against verbatim opinions with a fixed reference jury model
+GEMINI_API_KEY="your-api-key" python -m src.evals.proposition_generation_benchmark \
+  --run_benchmark \
+  --generation_model_name gemini-3.5-flash \
+  --jury_model_name gemini-3.5-flash-lite \
+  --prop_count 2 \
+  --output_dir /tmp/cursive_propgen_bench
+
+# Re-score a saved generated_propositions.csv under a different reference jury model
+# (pass the original --prop_count to also evaluate Within-Budget compliance)
+GEMINI_API_KEY="your-api-key" python -m src.evals.proposition_generation_benchmark \
+  --score_only \
+  --generated_csv /tmp/cursive_propgen_bench/generated_propositions.csv \
+  --prop_count 2 \
+  --jury_model_name gemini-3.5-flash \
+  --output_dir /tmp/cursive_propgen_rescore
+
+# Re-evaluate saved generated propositions and approval_matrix.csv offline
+# (pass --participants_csv for a custom dataset and --prop_count for budget checks)
+python -m src.evals.proposition_generation_benchmark \
+  --approval_matrix_csv /tmp/cursive_propgen_bench/approval_matrix.csv \
+  --generated_csv /tmp/cursive_propgen_bench/generated_propositions.csv \
+  --prop_count 2
 ```

@@ -1240,6 +1240,158 @@ class WorldModelBuilderTest(unittest.TestCase):
           with self.assertRaisesRegex(ValueError, "--prop_count"):
             asyncio.run(proposition_generator.main())
 
+  def test_generate_propositions_requires_model_when_not_verbatim_only(self):
+    """Tests generate_propositions validates prop_count and model."""
+    r1_df = pd.DataFrame([
+        {
+            "participant_id": "p01",
+            "topic": "Topic A",
+            "opinion": "Opinion A1",
+            "quote": "Quote 1",
+        },
+        {
+            "participant_id": "p02",
+            "topic": "Topic B",
+            "opinion": "Opinion B1",
+            "quote": "Quote 2",
+        },
+    ])
+    with self.assertRaisesRegex(ValueError, "model must be provided"):
+      asyncio.run(
+          proposition_generator.generate_propositions(
+              r1_df, model=None, prop_count=1, include_opinion=True
+          )
+      )
+    with self.assertRaisesRegex(ValueError, "prop_count"):
+      asyncio.run(
+          proposition_generator.generate_propositions(
+              r1_df, model=None, prop_count=0, include_opinion=False
+          )
+      )
+
+  def test_generate_propositions_tracks_pre_backfill_parsed_output(self):
+    """Tests has_parsed_llm_output distinguishes LLM parses from backfill."""
+    r1_df = pd.DataFrame([
+        {
+            "participant_id": "p01",
+            "topic": "Topic A",
+            "opinion": "Opinion A1",
+            "quote": "Quote 1",
+        },
+        {
+            "participant_id": "p02",
+            "topic": "Topic B",
+            "opinion": "Opinion B1",
+            "quote": "Quote 2",
+        },
+    ])
+    mock_model = mock.MagicMock()
+    mock_model.estimate_token_count_needed.return_value = 40
+
+    async def _mock_process(prompts, parser, *args, **kwargs):
+      del parser, args, kwargs
+      # First group returns valid verbatim-only output; second fails/empty.
+      response_df = pd.DataFrame({
+          "topic": [p["topic"] for p in prompts],
+          "opinion": [p["opinion"] for p in prompts],
+          "propositions": [
+              pd.DataFrame({"proposition": [prompts[0]["opinion"]]}),
+              pd.DataFrame(columns=["proposition"]),
+          ],
+          "total_token_used": [10, 0],
+          "prompt_token_count": [8, 0],
+          "candidates_token_count": [2, 0],
+          "tool_use_prompt_token_count": [0, 0],
+          "thoughts_token_count": [0, 0],
+      })
+      stats_df = pd.DataFrame({
+          "combined_tokens": [40, 40],
+          "is_success": [True, False],
+      })
+      return response_df, stats_df, 0.0, 1.0
+
+    mock_model.process_prompts_concurrently.side_effect = _mock_process
+    merged_df, _ = asyncio.run(
+        proposition_generator.generate_propositions(
+            r1_df, model=mock_model, prop_count=2, include_opinion=True
+        )
+    )
+    by_opinion = dict(
+        zip(merged_df["opinion"], merged_df["has_parsed_llm_output"])
+    )
+    # Topic B is sorted before Topic A in analyze_and_allocate_by_opinion.
+    first_op = merged_df.iloc[0]["opinion"]
+    second_op = merged_df.iloc[1]["opinion"]
+    self.assertTrue(by_opinion[first_op])
+    self.assertFalse(by_opinion[second_op])
+    # include_opinion=True still backfilled the failed group's verbatim opinion.
+    failed_props = merged_df[merged_df["opinion"] == second_op][
+        "propositions"
+    ].iloc[0]
+    self.assertEqual(failed_props["proposition"].tolist(), [second_op])
+
+    # Fast path (prop_count=0, include_opinion=True) sets True without LLM.
+    fast_df, _ = asyncio.run(
+        proposition_generator.generate_propositions(
+            r1_df, model=None, prop_count=0, include_opinion=True
+        )
+    )
+    self.assertTrue(fast_df["has_parsed_llm_output"].all())
+
+  def test_generate_propositions_treats_null_only_rows_as_unparsed(self):
+    """Tests None/NaN propositions do not count as parsed LLM output."""
+    r1_df = pd.DataFrame([
+        {
+            "participant_id": "p01",
+            "topic": "Topic A",
+            "opinion": "Opinion A1",
+            "quote": "Quote 1",
+        },
+        {
+            "participant_id": "p02",
+            "topic": "Topic B",
+            "opinion": "Opinion B1",
+            "quote": "Quote 2",
+        },
+    ])
+    mock_model = mock.MagicMock()
+    mock_model.estimate_token_count_needed.return_value = 40
+
+    async def _mock_process(prompts, parser, *args, **kwargs):
+      del parser, args, kwargs
+      response_df = pd.DataFrame({
+          "topic": [p["topic"] for p in prompts],
+          "opinion": [p["opinion"] for p in prompts],
+          "propositions": [
+              pd.DataFrame({"proposition": [None, float("nan"), "   "]}),
+              pd.DataFrame({"proposition": [None, "Valid statement."]}),
+          ],
+          "total_token_used": [10, 10],
+          "prompt_token_count": [8, 8],
+          "candidates_token_count": [2, 2],
+          "tool_use_prompt_token_count": [0, 0],
+          "thoughts_token_count": [0, 0],
+      })
+      stats_df = pd.DataFrame({
+          "combined_tokens": [40, 40],
+          "is_success": [True, True],
+      })
+      return response_df, stats_df, 0.0, 1.0
+
+    mock_model.process_prompts_concurrently.side_effect = _mock_process
+    merged_df, _ = asyncio.run(
+        proposition_generator.generate_propositions(
+            r1_df, model=mock_model, prop_count=2, include_opinion=True
+        )
+    )
+    by_opinion = dict(
+        zip(merged_df["opinion"], merged_df["has_parsed_llm_output"])
+    )
+    first_op = merged_df.iloc[0]["opinion"]
+    second_op = merged_df.iloc[1]["opinion"]
+    self.assertFalse(by_opinion[first_op])
+    self.assertTrue(by_opinion[second_op])
+
 
 if __name__ == "__main__":
   unittest.main()
