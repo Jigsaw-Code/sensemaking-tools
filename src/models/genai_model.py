@@ -1041,7 +1041,6 @@ class GenaiModel(BaseModel):
           stats["prompt_token_count"] = resp["prompt_token_count"]
           stats["candidates_token_count"] = resp["candidates_token_count"]
           stats["is_success"] = True
-          stats_list.append(stats)
 
           # On success, reset the availability backoff and the stall streak.
           self._reset_infra_streak()

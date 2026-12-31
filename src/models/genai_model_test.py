@@ -1752,5 +1752,54 @@ class GenaiModelInfraToleranceTest(unittest.IsolatedAsyncioTestCase):
       await real_sleep(0)
 
 
+class GenaiModelStatsTest(unittest.IsolatedAsyncioTestCase):
+  """Tests per-job statistics recording in process_prompts_concurrently."""
+
+  def setUp(self):
+    self.model = genai_model.GenaiModel(
+        gemini_api_key='test_key', model_name='test_model'
+    )
+    self.model._clock = lambda: 0.0
+
+  @mock.patch('asyncio.sleep', new_callable=mock.AsyncMock)
+  @mock.patch('src.models.genai_model.GenaiModel.call_gemini')
+  async def test_records_one_stats_row_per_job(
+      self, mock_call_gemini, mock_sleep
+  ):
+    """Tests that successful, retried, and failed jobs each log once."""
+    del mock_sleep
+    responses = {
+        'ok': iter([_SUCCESS_RESP]),
+        'retry_ok': iter([_unavailable(), _SUCCESS_RESP]),
+        'fail': iter([
+            {'error': Exception('boom')},
+            {'error': Exception('boom')},
+        ]),
+    }
+    mock_call_gemini.side_effect = lambda *, prompt, **kwargs: next(
+        responses[prompt]
+    )
+    prompts = [
+        {'prompt': 'ok', 'stats': {'combined_tokens': 100}},
+        {'prompt': 'retry_ok', 'stats': {'combined_tokens': 200}},
+        {'prompt': 'fail', 'stats': {'combined_tokens': 300}},
+    ]
+
+    _, stats_df, _, _ = await self.model.process_prompts_concurrently(
+        prompts,
+        lambda resp, j: resp['text'],
+        max_concurrent_calls=2,
+        retry_attempts=2,
+    )
+
+    self.assertEqual(len(stats_df), 3)
+    self.assertCountEqual(stats_df['combined_tokens'].tolist(), [100, 200, 300])
+    self.assertEqual(int(stats_df['is_success'].sum()), 2)
+    self.assertEqual(int(stats_df['is_complete_failure'].sum()), 1)
+    self.assertEqual(int(stats_df['api_calls_made'].sum()), 5)
+    self.assertEqual(int(stats_df['503_errors'].sum()), 1)
+    self.assertEqual(int(stats_df['total_token_used'].fillna(0).sum()), 20)
+
+
 if __name__ == '__main__':
   unittest.main()
