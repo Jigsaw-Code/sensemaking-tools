@@ -36,13 +36,11 @@ def _make_oracle_scored_df(gt_df: pd.DataFrame) -> pd.DataFrame:
   df["REASONING_EXPERIMENTAL"] = np.where(
       df["expected_reasoning"] == 1, 0.85, 0.10
   )
-  df["AVERAGE_OF_3_BRIDGING"] = df[
-      [
-          "CURIOSITY_EXPERIMENTAL",
-          "PERSONAL_STORY_EXPERIMENTAL",
-          "REASONING_EXPERIMENTAL",
-      ]
-  ].mean(axis=1)
+  df["AVERAGE_OF_3_BRIDGING"] = df[[
+      "CURIOSITY_EXPERIMENTAL",
+      "PERSONAL_STORY_EXPERIMENTAL",
+      "REASONING_EXPERIMENTAL",
+  ]].mean(axis=1)
   df["BRIDGING_SKIP_REASON"] = ""
   return df
 
@@ -208,13 +206,11 @@ class TestEvaluateBridgingOutput:
         0.90,
         np.where(has_any, 0.75, 0.10),
     )
-    df["AVERAGE_OF_3_BRIDGING"] = df[
-        [
-            "CURIOSITY_EXPERIMENTAL",
-            "PERSONAL_STORY_EXPERIMENTAL",
-            "REASONING_EXPERIMENTAL",
-        ]
-    ].mean(axis=1)
+    df["AVERAGE_OF_3_BRIDGING"] = df[[
+        "CURIOSITY_EXPERIMENTAL",
+        "PERSONAL_STORY_EXPERIMENTAL",
+        "REASONING_EXPERIMENTAL",
+    ]].mean(axis=1)
     df["BRIDGING_SKIP_REASON"] = ""
 
     metrics = bridging_benchmark.evaluate_bridging_output(df)
@@ -309,14 +305,98 @@ class TestEvaluateBridgingOutput:
 class TestRunnerAndCLI:
   """Tests for environment configuration, artifact export, and CLI execution."""
 
-  def test_configure_model_endpoint_env_sets_gemma_ollama_endpoint(self):
-    """Verifies gemma* models set openai_api_compatible and Ollama /v1/ URL."""
+  def test_configure_model_endpoint_env_sets_gemma_ollama_endpoint(
+      self, tmp_path: pathlib.Path
+  ):
+    """Verifies Ollama tags resolve endpoints consistently via model_factory."""
     env = bridging_benchmark.configure_model_endpoint_env(
         model_name="gemma4:26b",
         env={"OLLAMA_HOST": "10.128.0.5:11434"},
     )
     assert env["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
-    assert env["OPENAI_API_ENDPOINT_URL"] == "http://10.128.0.5:11434/v1/"
+    assert env["OPENAI_API_ENDPOINT_URL"] == "http://10.128.0.5:11434/v1"
+    assert env["OPENAI_API_ENDPOINT_KEY"] == "ollama"
+
+    # Bare OLLAMA_HOST without port normalizes to default port 11434 + /v1.
+    bare_env = bridging_benchmark.configure_model_endpoint_env(
+        model_name="gemma4:26b",
+        env={"OLLAMA_HOST": "10.128.0.5"},
+    )
+    assert bare_env["OPENAI_API_ENDPOINT_URL"] == "http://10.128.0.5:11434/v1"
+
+    # Active host file is used when OLLAMA_HOST is unset.
+    host_file = tmp_path / "gce_ollama_active_host"
+    host_file.write_text("127.0.0.1:11435\n", encoding="utf-8")
+    file_env = bridging_benchmark.configure_model_endpoint_env(
+        model_name="gemma4:26b",
+        env={},
+        active_host_file=host_file,
+    )
+    assert file_env["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
+    assert file_env["OPENAI_API_ENDPOINT_URL"] == "http://127.0.0.1:11435/v1"
+
+    # Passing active_host_file=None disables host-file lookup.
+    no_file_env = bridging_benchmark.configure_model_endpoint_env(
+        model_name="gemma4:26b",
+        env={},
+        active_host_file=None,
+    )
+    assert no_file_env["OPENAI_API_ENDPOINT_URL"] == "http://127.0.0.1:11434/v1"
+
+    # Falls back to localhost /v1 when host file does not exist.
+    default_env = bridging_benchmark.configure_model_endpoint_env(
+        model_name="gemma4:26b",
+        env={},
+        active_host_file=tmp_path / "missing_host_file",
+    )
+    assert default_env["OPENAI_API_ENDPOINT_URL"] == "http://127.0.0.1:11434/v1"
+
+    # Explicit OPENAI_API_ENDPOINT_URL override is preserved unchanged.
+    explicit_url_env = bridging_benchmark.configure_model_endpoint_env(
+        model_name="gemma4:26b",
+        env={"OPENAI_API_ENDPOINT_URL": "http://custom:8000/v1"},
+        active_host_file=host_file,
+    )
+    assert explicit_url_env["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
+    assert (
+        explicit_url_env["OPENAI_API_ENDPOINT_URL"] == "http://custom:8000/v1"
+    )
+
+    # Empty-string MODEL_ENDPOINT_TYPE is normalized like unset.
+    empty_type_env = bridging_benchmark.configure_model_endpoint_env(
+        model_name="gemma4:26b",
+        env={"MODEL_ENDPOINT_TYPE": ""},
+        active_host_file=host_file,
+    )
+    assert empty_type_env["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
+    assert (
+        empty_type_env["OPENAI_API_ENDPOINT_URL"] == "http://127.0.0.1:11435/v1"
+    )
+
+    # Explicit MODEL_ENDPOINT_TYPE=google_genai override is respected.
+    explicit_genai_env = bridging_benchmark.configure_model_endpoint_env(
+        model_name="gemma4:26b",
+        env={"MODEL_ENDPOINT_TYPE": "google_genai"},
+        active_host_file=host_file,
+    )
+    assert explicit_genai_env == {"MODEL_ENDPOINT_TYPE": "google_genai"}
+
+  def test_configure_model_endpoint_env_keeps_gemini_api_gemma_on_genai(
+      self, tmp_path: pathlib.Path
+  ):
+    """Verifies Gemini API Gemma IDs (no ':') are not misrouted to Ollama."""
+    host_file = tmp_path / "gce_ollama_active_host"
+    host_file.write_text("127.0.0.1:11435\n", encoding="utf-8")
+
+    for model_name in ("gemma-4-31b-it", "gemini-3.5-flash"):
+      env = bridging_benchmark.configure_model_endpoint_env(
+          model_name=model_name,
+          env={},
+          active_host_file=host_file,
+      )
+      assert "MODEL_ENDPOINT_TYPE" not in env
+      assert "OPENAI_API_ENDPOINT_URL" not in env
+      assert "OPENAI_API_ENDPOINT_KEY" not in env
 
   def test_cli_validate_only_succeeds(self, capsys):
     """Verifies --validate_only validates the default dataset and exits 0."""
@@ -400,3 +480,46 @@ class TestRunnerAndCLI:
     assert len(result_df) == 3
     assert (result_df["AVERAGE_OF_3_BRIDGING"] == 0.75).all()
     assert result_df["BRIDGING_SKIP_REASON"].eq("").all()
+
+  @mock.patch("src.get_bridging_scores.get_bridging_scores")
+  def test_run_bridging_pipeline_restores_endpoint_env_between_calls(
+      self, mock_get_bridging_scores: mock.MagicMock
+  ):
+    """Verifies sequential Ollama -> Gemini API calls do not leak env vars."""
+    gt_df = bridging_benchmark.load_bridging_benchmark_dataset().iloc[:2].copy()
+    observed_envs: list[dict[str, str | None]] = []
+
+    def _capture_env(**kwargs):
+      observed_envs.append({
+          "model_name": kwargs["model_name"],
+          "MODEL_ENDPOINT_TYPE": bridging_benchmark.os.environ.get(
+              "MODEL_ENDPOINT_TYPE"
+          ),
+          "OPENAI_API_ENDPOINT_URL": bridging_benchmark.os.environ.get(
+              "OPENAI_API_ENDPOINT_URL"
+          ),
+          "OPENAI_API_ENDPOINT_KEY": bridging_benchmark.os.environ.get(
+              "OPENAI_API_ENDPOINT_KEY"
+          ),
+      })
+      return _make_oracle_scored_df(gt_df)
+
+    mock_get_bridging_scores.side_effect = _capture_env
+
+    with mock.patch.dict("os.environ", {}, clear=True):
+      bridging_benchmark.run_bridging_pipeline(
+          dataset=gt_df, model_name="gemma4:26b"
+      )
+      assert "MODEL_ENDPOINT_TYPE" not in bridging_benchmark.os.environ
+      assert "OPENAI_API_ENDPOINT_URL" not in bridging_benchmark.os.environ
+      assert "OPENAI_API_ENDPOINT_KEY" not in bridging_benchmark.os.environ
+
+      bridging_benchmark.run_bridging_pipeline(
+          dataset=gt_df, model_name="gemma-4-31b-it"
+      )
+
+    assert observed_envs[0]["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
+    assert observed_envs[0]["OPENAI_API_ENDPOINT_URL"].endswith("/v1")
+    assert observed_envs[1]["MODEL_ENDPOINT_TYPE"] is None
+    assert observed_envs[1]["OPENAI_API_ENDPOINT_URL"] is None
+    assert observed_envs[1]["OPENAI_API_ENDPOINT_KEY"] is None

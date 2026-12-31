@@ -81,7 +81,6 @@ import os
 import pathlib
 import sys
 from typing import Any, Mapping, MutableMapping, Sequence
-import urllib.parse
 
 import numpy as np
 import pandas as pd
@@ -89,6 +88,7 @@ from scipy import stats
 from sklearn import metrics as sklearn_metrics
 
 from src import get_bridging_scores as bridging_scores_lib
+from src.models import model_factory
 
 
 DEFAULT_BENCHMARK_CSV = (
@@ -98,7 +98,6 @@ DEFAULT_BENCHMARK_CSV = (
 )
 
 GCE_OLLAMA_ACTIVE_HOST_FILE = pathlib.Path("/tmp/gce_ollama_active_host")
-DEFAULT_LOCAL_OLLAMA_URL = "http://127.0.0.1:11434/v1/"
 
 LOW_SCORE_THRESHOLD = 0.35
 HIGH_SCORE_THRESHOLD = 0.60
@@ -236,9 +235,7 @@ def load_bridging_benchmark_dataset(
         f"Benchmark dataset contains duplicate quote_id values: {duplicate_ids}"
     )
 
-  quotes = (
-      df[cfg.quote_col].astype("object").fillna("").astype(str).str.strip()
-  )
+  quotes = df[cfg.quote_col].astype("object").fillna("").astype(str).str.strip()
   if quotes.eq("").any():
     raise ValueError("Benchmark dataset contains empty quote texts.")
 
@@ -867,9 +864,7 @@ def evaluate_bridging_output(
   orthogonality_metrics = {
       "single_attribute_top1_accuracy": single_attr_top1_acc,
       "per_single_attribute_top1_accuracy": per_single_archetype_acc,
-      "tier_mean_average_bridging": {
-          str(k): v for k, v in tier_means.items()
-      },
+      "tier_mean_average_bridging": {str(k): v for k, v in tier_means.items()},
       "tier_means_strictly_increasing": tier_means_strictly_increasing,
       "archetype_breakdown": archetype_breakdown,
   }
@@ -919,9 +914,7 @@ def evaluate_bridging_output(
     })
 
   def _opinion_mean(key: str) -> float | None:
-    vals = [
-        row[key] for row in per_opinion_ranking if row.get(key) is not None
-    ]
+    vals = [row[key] for row in per_opinion_ranking if row.get(key) is not None]
     return float(np.mean(vals)) if vals else None
 
   global_concordance = _compute_pairwise_tier_concordance(
@@ -962,66 +955,49 @@ def evaluate_bridging_output(
   }
 
 
-def _normalize_ollama_v1_url(raw_host: str) -> str:
-  """Normalizes an Ollama host or URL to an OpenAI-compatible ``/v1/`` URL."""
-  value = raw_host.strip()
-  if not value:
-    return DEFAULT_LOCAL_OLLAMA_URL
-  if "://" not in value:
-    value = f"http://{value}"
-  parsed = urllib.parse.urlsplit(value)
-  netloc = parsed.netloc or parsed.path
-  path = parsed.path if parsed.netloc else ""
-  if ":" not in netloc:
-    netloc = f"{netloc}:11434"
-  clean_path = path.rstrip("/")
-  if not clean_path.endswith("/v1"):
-    clean_path = f"{clean_path}/v1"
-  return urllib.parse.urlunsplit(
-      (parsed.scheme or "http", netloc, f"{clean_path}/", "", "")
-  )
-
-
 def configure_model_endpoint_env(
     model_name: str | None = None,
     env: MutableMapping[str, str] | None = None,
+    active_host_file: str | pathlib.Path | None = GCE_OLLAMA_ACTIVE_HOST_FILE,
 ) -> MutableMapping[str, str]:
   """Configures environment variables for ``get_bridging_scores`` in-process.
 
-  Automatically sets ``MODEL_ENDPOINT_TYPE=openai_api_compatible`` and
-  ``OPENAI_API_ENDPOINT_URL`` when ``model_name`` starts with ``gemma``.
+  Delegates endpoint resolution to ``model_factory`` so Ollama Gemma tags
+  (containing ``:``, e.g. ``gemma4:26b``) set
+  ``MODEL_ENDPOINT_TYPE=openai_api_compatible`` and
+  ``OPENAI_API_ENDPOINT_URL`` (``.../v1``), while Gemini API models (including
+  ``gemma-4-31b-it``) remain on ``google_genai``.
 
   Args:
     model_name: Optional model identifier passed to ``get_bridging_scores``.
     env: Optional mutable environment mapping (defaults to ``os.environ``).
+    active_host_file: Optional path to an active GCE Ollama host file. Defaults
+      to ``GCE_OLLAMA_ACTIVE_HOST_FILE``; pass ``None`` to disable the file
+      lookup.
 
   Returns:
     The updated environment mapping.
   """
   target_env = os.environ if env is None else env
-  if not model_name:
+  if not model_name or not model_factory.is_ollama_model_tag(model_name):
     return target_env
 
-  if model_name.strip().lower().startswith("gemma"):
-    target_env.setdefault("MODEL_ENDPOINT_TYPE", "openai_api_compatible")
-    if not target_env.get("OPENAI_API_ENDPOINT_URL"):
-      ollama_host = target_env.get("OLLAMA_HOST", "").strip()
-      if ollama_host:
-        target_env["OPENAI_API_ENDPOINT_URL"] = _normalize_ollama_v1_url(
-            ollama_host
-        )
-      elif GCE_OLLAMA_ACTIVE_HOST_FILE.exists():
-        active_ip = GCE_OLLAMA_ACTIVE_HOST_FILE.read_text(
-            encoding="utf-8"
-        ).strip()
-        if active_ip:
-          target_env["OPENAI_API_ENDPOINT_URL"] = _normalize_ollama_v1_url(
-              active_ip
-          )
-        else:
-          target_env["OPENAI_API_ENDPOINT_URL"] = DEFAULT_LOCAL_OLLAMA_URL
-      else:
-        target_env["OPENAI_API_ENDPOINT_URL"] = DEFAULT_LOCAL_OLLAMA_URL
+  resolved_type, resolved_url, resolved_key = (
+      model_factory.resolve_model_endpoint(
+          model_name=model_name,
+          env=target_env,
+          active_host_file=active_host_file or None,
+      )
+  )
+  if resolved_type != "openai_api_compatible":
+    return target_env
+
+  if not target_env.get("MODEL_ENDPOINT_TYPE"):
+    target_env["MODEL_ENDPOINT_TYPE"] = resolved_type
+  if not target_env.get("OPENAI_API_ENDPOINT_URL") and resolved_url:
+    target_env["OPENAI_API_ENDPOINT_URL"] = resolved_url
+  if resolved_key is not None:
+    target_env.setdefault("OPENAI_API_ENDPOINT_KEY", resolved_key)
   return target_env
 
 
@@ -1059,18 +1035,30 @@ def run_bridging_pipeline(
     input_df = pd.read_csv(dataset, keep_default_na=False, na_values=[""])
 
   resolved_model = model_name or bridging_scores_lib.DEFAULT_MODEL_NAME
-  configure_model_endpoint_env(model_name=resolved_model)
-
-  scored_df = bridging_scores_lib.get_bridging_scores(
-      df=input_df,
-      text_column=text_column,
-      gemini_api_key=gemini_api_key,
-      gcloud_api_key=gcloud_api_key,
-      scorer_type=scorer_type.upper(),
-      model_name=resolved_model,
-      force_rerun=force_rerun,
-      min_text_length=min_text_length,
+  endpoint_env_keys = (
+      "MODEL_ENDPOINT_TYPE",
+      "OPENAI_API_ENDPOINT_URL",
+      "OPENAI_API_ENDPOINT_KEY",
   )
+  saved_env = {key: os.environ.get(key) for key in endpoint_env_keys}
+  configure_model_endpoint_env(model_name=resolved_model)
+  try:
+    scored_df = bridging_scores_lib.get_bridging_scores(
+        df=input_df,
+        text_column=text_column,
+        gemini_api_key=gemini_api_key,
+        gcloud_api_key=gcloud_api_key,
+        scorer_type=scorer_type.upper(),
+        model_name=resolved_model,
+        force_rerun=force_rerun,
+        min_text_length=min_text_length,
+    )
+  finally:
+    for key, prev_value in saved_env.items():
+      if prev_value is None:
+        os.environ.pop(key, None)
+      else:
+        os.environ[key] = prev_value
 
   if output_csv is not None:
     output_path = pathlib.Path(output_csv)
@@ -1194,10 +1182,7 @@ def format_bridging_evaluation_report(metrics: Mapping[str, Any]) -> str:
       "",
       "4. Within-Opinion Quote Ranking (Downstream UI Task)",
       "----------------------------------------------------",
-      (
-          "  Opinions evaluated:                "
-          f"{ranking['opinion_count']}"
-      ),
+      f"  Opinions evaluated:                {ranking['opinion_count']}",
       (
           "  Mean within-opinion Spearman rho:  "
           f"{_fmt_float(ranking['mean_spearman_rho'])}"
@@ -1265,9 +1250,9 @@ def save_bridging_evaluation_artifacts(
   pd.DataFrame(attr_rows).to_csv(attr_csv_path, index=False)
 
   arch_csv_path = out_dir / "bridging_archetype_breakdown.csv"
-  pd.DataFrame(
-      metrics["orthogonality_metrics"]["archetype_breakdown"]
-  ).to_csv(arch_csv_path, index=False)
+  pd.DataFrame(metrics["orthogonality_metrics"]["archetype_breakdown"]).to_csv(
+      arch_csv_path, index=False
+  )
 
   opinion_csv_path = out_dir / "bridging_opinion_ranking.csv"
   pd.DataFrame(metrics["ranking_metrics"]["per_opinion_ranking"]).to_csv(

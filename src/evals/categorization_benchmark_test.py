@@ -390,7 +390,7 @@ def test_validation_rejects_duplicate_ids_and_reserved_columns(tmp_path):
 
 
 def test_build_runner_env_configures_gemma_and_gce_tunnel(tmp_path):
-  """Verifies `build_runner_env` sets OpenAICompatibleModel env vars for Gemma."""
+  """Verifies `build_runner_env` routes Ollama tags and preserves batching."""
   host_file = os.path.join(str(tmp_path), "gce_ollama_active_host")
   with open(host_file, "w") as f:
     f.write("127.0.0.1:11435\n")
@@ -401,10 +401,14 @@ def test_build_runner_env_configures_gemma_and_gce_tunnel(tmp_path):
       active_host_file=host_file,
   )
   assert env_26b["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
-  assert env_26b["OLLAMA_HOST"] == "127.0.0.1:11435"
+  assert "OLLAMA_HOST" not in env_26b
   assert env_26b["OPENAI_API_ENDPOINT_URL"] == "http://127.0.0.1:11435/v1"
+  assert env_26b["OPENAI_API_ENDPOINT_KEY"] == "ollama"
+  assert env_26b["OPENAI_RESPONSE_FORMAT_STYLE"] == "openai_json_schema"
+  assert env_26b["OLLAMA_CONTEXT_LENGTH"] == "65536"
   assert env_26b["OPENAI_MAX_TOKENS"] == "8192"
   assert env_26b["OPENAI_REASONING_EFFORT"] == "none"
+  assert env_26b["OPENAI_FREQUENCY_PENALTY"] == "0.0"
   assert env_26b["MAX_BATCH_TOKENS"] == "3000"
   assert env_26b["MAX_ITEMS_PER_BATCH"] == "5"
 
@@ -414,13 +418,65 @@ def test_build_runner_env_configures_gemma_and_gce_tunnel(tmp_path):
       active_host_file=os.path.join(str(tmp_path), "nonexistent"),
   )
   assert env_270m["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
-  assert env_270m["OLLAMA_HOST"] == "127.0.0.1:11434"
+  assert "OLLAMA_HOST" not in env_270m
+  assert env_270m["OPENAI_API_ENDPOINT_URL"] == "http://127.0.0.1:11434/v1"
+  assert env_270m["OLLAMA_CONTEXT_LENGTH"] == "8192"
   assert env_270m["OPENAI_MAX_TOKENS"] == "1024"
+  assert env_270m["OPENAI_FREQUENCY_PENALTY"] == "0.5"
+  assert env_270m["MAX_BATCH_TOKENS"] == "1500"
   assert env_270m["MAX_ITEMS_PER_BATCH"] == "2"
 
-  env_gemini = categorization_benchmark.build_runner_env(
-      model_name="gemini-3.5-flash",
-      base_env={},
+  # Explicit OLLAMA_HOST and endpoint URL overrides are normalized/preserved.
+  env_explicit_host = categorization_benchmark.build_runner_env(
+      model_name="gemma4:26b",
+      base_env={"OLLAMA_HOST": "10.128.0.5", "MAX_ITEMS_PER_BATCH": "8"},
       active_host_file=host_file,
   )
-  assert "MODEL_ENDPOINT_TYPE" not in env_gemini
+  assert env_explicit_host["OLLAMA_HOST"] == "10.128.0.5"
+  assert (
+      env_explicit_host["OPENAI_API_ENDPOINT_URL"]
+      == "http://10.128.0.5:11434/v1"
+  )
+  assert env_explicit_host["MAX_ITEMS_PER_BATCH"] == "8"
+
+  # Explicit OPENAI_API_ENDPOINT_URL is preserved without setting a mismatched
+  # OLLAMA_HOST from active_host_file.
+  env_explicit_url = categorization_benchmark.build_runner_env(
+      model_name="gemma4:26b",
+      base_env={"OPENAI_API_ENDPOINT_URL": "http://custom:8000/v1"},
+      active_host_file=host_file,
+  )
+  assert env_explicit_url["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
+  assert env_explicit_url["OPENAI_API_ENDPOINT_URL"] == "http://custom:8000/v1"
+  assert "OLLAMA_HOST" not in env_explicit_url
+
+  # Empty-string OPENAI_API_ENDPOINT_URL is treated as unset and populated.
+  env_empty_url = categorization_benchmark.build_runner_env(
+      model_name="gemma4:26b",
+      base_env={"OPENAI_API_ENDPOINT_URL": ""},
+      active_host_file=host_file,
+  )
+  assert env_empty_url["MODEL_ENDPOINT_TYPE"] == "openai_api_compatible"
+  assert "OLLAMA_HOST" not in env_empty_url
+  assert env_empty_url["OPENAI_API_ENDPOINT_URL"] == "http://127.0.0.1:11435/v1"
+
+  # Gemini API models (including gemma-4-31b-it without ':') are not routed
+  # to Ollama and do not receive Ollama local batching settings.
+  for model_name in ("gemma-4-31b-it", "gemini-3.5-flash"):
+    env_genai = categorization_benchmark.build_runner_env(
+        model_name=model_name,
+        base_env={},
+        active_host_file=host_file,
+    )
+    assert "MODEL_ENDPOINT_TYPE" not in env_genai
+    assert "OLLAMA_HOST" not in env_genai
+    assert "OPENAI_API_ENDPOINT_URL" not in env_genai
+    assert "MAX_ITEMS_PER_BATCH" not in env_genai
+
+  # Explicit MODEL_ENDPOINT_TYPE override is left untouched.
+  env_explicit_type = categorization_benchmark.build_runner_env(
+      model_name="gemma4:26b",
+      base_env={"MODEL_ENDPOINT_TYPE": "google_genai"},
+      active_host_file=host_file,
+  )
+  assert env_explicit_type == {"MODEL_ENDPOINT_TYPE": "google_genai"}

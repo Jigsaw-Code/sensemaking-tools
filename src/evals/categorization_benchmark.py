@@ -53,6 +53,8 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import pandas as pd
 from sklearn import metrics as sklearn_metrics
 
+from src.models import model_factory
+
 
 _BENCHMARKS_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "benchmarks"
@@ -75,14 +77,15 @@ RESERVED_RUNNER_INPUT_COLUMNS = frozenset(
 def build_runner_env(
     model_name: str,
     base_env: Optional[Dict[str, str]] = None,
-    active_host_file: str = GCE_OLLAMA_ACTIVE_HOST_FILE,
+    active_host_file: Optional[str] = GCE_OLLAMA_ACTIVE_HOST_FILE,
 ) -> Dict[str, str]:
   """Builds environment variables for invoking `src.categorization_runner`.
 
-  When `model_name` starts with 'gemma' (and `MODEL_ENDPOINT_TYPE` is not
-  explicitly set), automatically configures the OpenAI-compatible Ollama adapter
-  variables, including reading `/tmp/gce_ollama_active_host` if `OLLAMA_HOST` is
-  not set in the environment.
+  Delegates endpoint resolution to `model_factory` so Ollama Gemma tags
+  (containing `:`, e.g., `gemma4:26b`) automatically configure the
+  OpenAI-compatible Ollama adapter variables and local inference/batching
+  defaults when `MODEL_ENDPOINT_TYPE` is unset, while Gemini API models
+  (including `gemma-4-31b-it`) remain on `google_genai`.
 
   Args:
     model_name: Name of the model passed to `--model_name`.
@@ -93,45 +96,39 @@ def build_runner_env(
     Environment dictionary suitable for `subprocess.run(..., env=...)`.
   """
   env = dict(os.environ if base_env is None else base_env)
-  is_gemma = model_name.strip().lower().startswith("gemma")
-  endpoint_type = env.get("MODEL_ENDPOINT_TYPE", "")
+  if not model_factory.is_ollama_model_tag(model_name):
+    return env
 
-  if is_gemma and not endpoint_type:
-    ollama_host = env.get("OLLAMA_HOST", "").strip()
-    if (
-        not ollama_host
-        and active_host_file
-        and os.path.exists(active_host_file)
-    ):
-      try:
-        with open(active_host_file, "r") as f:
-          candidate = f.read().strip()
-        if candidate:
-          ollama_host = candidate
-      except OSError:
-        pass
-    if not ollama_host:
-      ollama_host = "127.0.0.1:11434"
+  resolved_type, resolved_url, resolved_key = (
+      model_factory.resolve_model_endpoint(
+          model_name=model_name,
+          env=env,
+          active_host_file=active_host_file or None,
+      )
+  )
+  if resolved_type != "openai_api_compatible" or env.get("MODEL_ENDPOINT_TYPE"):
+    return env
 
-    env["OLLAMA_HOST"] = ollama_host
-    env["MODEL_ENDPOINT_TYPE"] = "openai_api_compatible"
-    env.setdefault("OPENAI_API_ENDPOINT_URL", f"http://{ollama_host}/v1")
-    env.setdefault("OPENAI_API_ENDPOINT_KEY", "ollama")
-    env.setdefault("OPENAI_RESPONSE_FORMAT_STYLE", "openai_json_schema")
+  env["MODEL_ENDPOINT_TYPE"] = resolved_type
+  if not env.get("OPENAI_API_ENDPOINT_URL") and resolved_url:
+    env["OPENAI_API_ENDPOINT_URL"] = resolved_url
+  if resolved_key is not None:
+    env.setdefault("OPENAI_API_ENDPOINT_KEY", resolved_key)
+  env.setdefault("OPENAI_RESPONSE_FORMAT_STYLE", "openai_json_schema")
 
-    if model_name.strip().lower() == "gemma3:270m":
-      env.setdefault("OLLAMA_CONTEXT_LENGTH", "8192")
-      env.setdefault("OPENAI_MAX_TOKENS", "1024")
-      env.setdefault("OPENAI_FREQUENCY_PENALTY", "0.5")
-      env.setdefault("MAX_BATCH_TOKENS", "1500")
-      env.setdefault("MAX_ITEMS_PER_BATCH", "2")
-    else:
-      env.setdefault("OLLAMA_CONTEXT_LENGTH", "65536")
-      env.setdefault("OPENAI_MAX_TOKENS", "8192")
-      env.setdefault("OPENAI_REASONING_EFFORT", "none")
-      env.setdefault("OPENAI_FREQUENCY_PENALTY", "0.0")
-      env.setdefault("MAX_BATCH_TOKENS", "3000")
-      env.setdefault("MAX_ITEMS_PER_BATCH", "5")
+  if model_name.strip().lower() == "gemma3:270m":
+    env.setdefault("OLLAMA_CONTEXT_LENGTH", "8192")
+    env.setdefault("OPENAI_MAX_TOKENS", "1024")
+    env.setdefault("OPENAI_FREQUENCY_PENALTY", "0.5")
+    env.setdefault("MAX_BATCH_TOKENS", "1500")
+    env.setdefault("MAX_ITEMS_PER_BATCH", "2")
+  else:
+    env.setdefault("OLLAMA_CONTEXT_LENGTH", "65536")
+    env.setdefault("OPENAI_MAX_TOKENS", "8192")
+    env.setdefault("OPENAI_REASONING_EFFORT", "none")
+    env.setdefault("OPENAI_FREQUENCY_PENALTY", "0.0")
+    env.setdefault("MAX_BATCH_TOKENS", "3000")
+    env.setdefault("MAX_ITEMS_PER_BATCH", "5")
 
   return env
 
